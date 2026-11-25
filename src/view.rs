@@ -15,8 +15,10 @@ use gpui::{
     Pixels, ScrollWheelEvent, SharedString, StyledText, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
     WindowTextSystem,
 };
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,8 +39,105 @@ fn level_weight(l: Level) -> FontWeight {
     match l {
         Level::Root => FontWeight::BOLD,
         Level::Branch => FontWeight::SEMIBOLD,
-        Level::Leaf => FontWeight::NORMAL,
+        Level::Leaf | Level::Small => FontWeight::NORMAL,
+        Level::Heading => FontWeight::SEMIBOLD,
     }
+}
+
+/// What was drawn for the active text field, so a click can be mapped to a
+/// caret position: bounds are captured at paint time.
+#[derive(Clone)]
+struct TextHit {
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    display: String,
+    caret_byte: usize,
+    family: &'static str,
+    size: f32,
+    weight: FontWeight,
+    line_height: f32,
+    align: Align,
+}
+
+/// Wrap the element showing the active text so a click inside it places the
+/// caret. Returns the hit info to keep on the view.
+#[allow(clippy::too_many_arguments)]
+fn caret_wrap(el: gpui::Div, ed: &TextEdit, family: &'static str, size: f32, weight: FontWeight, line_height: f32, align: Align, cx: &mut Context<MindView>) -> (TextHit, gpui::Div) {
+    let cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let mut display = String::with_capacity(ed.text.len() + 1);
+    display.push_str(&ed.text[..ed.cursor]);
+    display.push('|');
+    display.push_str(&ed.text[ed.cursor..]);
+    let hit = TextHit { bounds: cell.clone(), display, caret_byte: ed.cursor, family, size, weight, line_height, align };
+    let el = el
+        .relative()
+        .child(canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.click_text(ev.position, window);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+    (hit, el)
+}
+
+/// Byte index in `display` closest to `local` (relative to the text's
+/// top-left), following GPUI's wrapping at `wrap_w`.
+fn index_for_point(ts: &WindowTextSystem, h: &TextHit, wrap_w: f32, local: (f32, f32)) -> usize {
+    let run = TextRun { len: h.display.len(), font: font(h.family, h.weight), color: c(INK), background_color: None, underline: None, strikethrough: None };
+    let Ok(paras) = ts.shape_text(SharedString::from(h.display.clone()), px(h.size), &[run], Some(px(wrap_w + 1.0)), None) else {
+        return h.display.len();
+    };
+    let mut y0 = 0.0;
+    let mut base = 0;
+    let n_paras = paras.len();
+    for (pi, para) in paras.iter().enumerate() {
+        let text_len = para.text.len();
+        // Glyphs flattened: (byte index, x).
+        let glyphs: Vec<(usize, f32)> = para.unwrapped_layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x.into()))).collect();
+        let total: f32 = para.width().into();
+        // Segment starts as glyph positions in the flattened list.
+        let mut starts = vec![0usize];
+        let mut flat = 0usize;
+        let mut run_offsets = vec![];
+        for r in para.unwrapped_layout.runs.iter() {
+            run_offsets.push(flat);
+            flat += r.glyphs.len();
+        }
+        for b in para.wrap_boundaries() {
+            starts.push(run_offsets.get(b.run_ix).copied().unwrap_or(0) + b.glyph_ix);
+        }
+        for (si, &gs) in starts.iter().enumerate() {
+            let ge = starts.get(si + 1).copied().unwrap_or(glyphs.len());
+            let last_line = si + 1 == starts.len();
+            let below = local.1 >= y0 + h.line_height;
+            if below && !(last_line && pi + 1 == n_paras) {
+                y0 += h.line_height;
+                continue;
+            }
+            let x0 = glyphs.get(gs).map(|g| g.1).unwrap_or(0.0);
+            let x1 = glyphs.get(ge).map(|g| g.1).unwrap_or(total);
+            let lw = x1 - x0;
+            let off = match h.align {
+                Align::Left => 0.0,
+                Align::Right => (wrap_w - lw).max(0.0),
+                Align::Center => ((wrap_w - lw) / 2.0).max(0.0),
+            };
+            let target = local.0 - off + x0;
+            let end_byte = glyphs.get(ge).map(|g| g.0).unwrap_or(text_len);
+            for i in gs..ge {
+                let (byte, x) = glyphs[i];
+                let next_x = glyphs.get(i + 1).map(|g| g.1).unwrap_or(total);
+                if target < (x + next_x) / 2.0 {
+                    return base + byte;
+                }
+            }
+            return base + end_byte;
+        }
+        base += text_len + 1;
+    }
+    h.display.len()
 }
 
 // ---- text measurement ---------------------------------------------------------
@@ -221,6 +320,7 @@ pub struct MindView {
     drag: Option<Drag>,
     /// Screen rect of the active text field, for the input method's popup.
     text_rect: Bounds<Pixels>,
+    text_hit: Option<TextHit>,
     _quit_sub: gpui::Subscription,
 }
 
@@ -262,6 +362,7 @@ impl MindView {
             viewport: (1280.0, 800.0),
             drag: None,
             text_rect: Bounds::default(),
+            text_hit: None,
             _quit_sub: quit_sub,
         }
     }
@@ -448,7 +549,16 @@ impl MindView {
         let Some(p) = app.layout.get(app.selected) else { return };
         let z = app.zoom;
         let margin = 64.0;
-        let bottom_reserved = 200.0_f32.min(vh * 0.3);
+        // Keep clear of whatever is open at the bottom edge, and only that.
+        let bottom_reserved = if app.palette.is_some() || app.help || !app.resolver.is_idle() {
+            (vh * 0.4).min(320.0)
+        } else if app.editing_note().is_some() || (app.editing_field().is_some() && app.doc.layout != crate::doc::LayoutKind::TreeTable) {
+            170.0
+        } else if app.banner.is_some() || app.conflict {
+            40.0
+        } else {
+            0.0
+        };
         let sx0 = (p.x - app.camera.0) * z + vw / 2.0;
         let sx1 = (p.x + p.w - app.camera.0) * z + vw / 2.0;
         let sy0 = (p.y - app.camera.1) * z + vh / 2.0;
@@ -463,6 +573,16 @@ impl MindView {
         } else if sy1 > vh - margin - bottom_reserved {
             app.camera.1 += (sy1 - (vh - margin - bottom_reserved)) / z;
         }
+    }
+
+    fn click_text(&mut self, pos: gpui::Point<Pixels>, window: &mut Window) {
+        let Some(h) = self.text_hit.clone() else { return };
+        let Some(b) = h.bounds.get() else { return };
+        let local: (f32, f32) = ((pos.x - b.origin.x).into(), (pos.y - b.origin.y).into());
+        let idx = index_for_point(window.text_system(), &h, b.size.width.into(), local);
+        // The drawn text has the caret glyph in it; map back to the real text.
+        let real = if idx > h.caret_byte { idx - 1 } else { idx };
+        self.app.set_cursor(real);
     }
 
     /// Render a pending SVG/PNG/PDF export or print job.
@@ -569,7 +689,7 @@ impl EntityInputHandler for MindView {
     }
 
     fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        Some(self.text_rect)
+        Some(self.text_hit.as_ref().and_then(|h| h.bounds.get()).unwrap_or(self.text_rect))
     }
 
     fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -660,6 +780,7 @@ impl Render for MindView {
         let vp = window.viewport_size();
         let (vw, vh): (f32, f32) = (vp.width.into(), vp.height.into());
         self.viewport = (vw, vh);
+        self.text_hit = None;
         let map_h = vh - STATUS_H;
         let measure = GpuiMeasure { ts: window.text_system().clone() };
         self.app.relayout(&measure);
@@ -713,6 +834,7 @@ impl Render for MindView {
 
 impl MindView {
     fn render_map(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut text_rect = None;
         let app = &self.app;
         let z = app.zoom;
         let cam = app.camera;
@@ -752,6 +874,7 @@ impl MindView {
             d = match f.kind {
                 FrameKind::Column => d.bg(c(COLUMN_BG)).rounded(px(6. * z)),
                 FrameKind::Card => d.bg(c(WHITE)).border_1().border_color(c(BOX_LINE)).rounded(px(4. * z)),
+                FrameKind::Rule => d.h(px(1.)).bg(c(LINE)),
             };
             layer = layer.child(d);
         }
@@ -811,10 +934,52 @@ impl MindView {
             .size_full(),
         );
 
+        // Table: the selected cell, and the cell being edited.
+        let table_cell = match (app.doc.layout == crate::doc::LayoutKind::TreeTable, app.col) {
+            (true, col) if col > 0 => app.layout.rows.get(&app.selected).and_then(|(ry, rh)| app.layout.columns.get(col - 1).map(|cl| (cl.x, *ry, cl.w, *rh))),
+            _ => None,
+        };
+        let field_editing = app.editing_field().map(|(f, ed)| (f.clone(), ed.clone()));
+        for t in &app.layout.texts {
+            if let (Some((cx0, cy0, cw, ch)), Some(_)) = (table_cell, &field_editing) {
+                if t.x >= cx0 && t.x < cx0 + cw && t.y >= cy0 && t.y < cy0 + ch {
+                    continue; // the editor draws this cell
+                }
+            }
+            let (sx, sy) = to_screen(t.x, t.y);
+            if sy > vh + 40.0 || sy + t.h * z < -40.0 {
+                continue;
+            }
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(sx))
+                    .top(px(sy))
+                    .w(px(t.w * z + 1.0))
+                    .text_size(px(t.level.font_size() * z))
+                    .line_height(px(t.level.line_height() * z))
+                    .font_weight(if t.strong { FontWeight::SEMIBOLD } else { level_weight(t.level) })
+                    .text_color(c(if t.muted { MUTED } else { INK }))
+                    .child(t.text.clone()),
+            );
+        }
+        let mut cell_editor = None;
+        if let Some((x, y, w, h)) = table_cell {
+            let (sx, sy) = to_screen(x, y);
+            let mut r = div().absolute().left(px(sx)).top(px(sy)).w(px(w * z)).h(px(h * z)).border(px(RING * z)).border_color(c(INK)).rounded(px(3. * z));
+            if let Some((_, ed)) = &field_editing {
+                r = r.border_color(c(BLUE)).bg(c(WHITE)).px(px(8. * z)).py(px((RING + 2.0) * z)).text_size(px(14. * z)).line_height(px(20. * z));
+                text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(w * z), px(h * z))));
+                cell_editor = Some((r, ed.clone()));
+            } else {
+                layer = layer.child(r);
+            }
+        }
+
         let editing = app.editing_title();
         let searching = app.search.is_some();
         let drag = self.drag.filter(|d| d.active);
-        let mut text_rect = None;
+        let mut new_hit: Option<TextHit> = None;
         for p in &app.layout.nodes {
             let (sx, sy) = to_screen(p.x, p.y);
             let (sw, sh) = (p.w * z, p.h * z);
@@ -843,7 +1008,7 @@ impl MindView {
                 .rounded(px(4.0 * z))
                 .text_size(px(p.level.font_size() * z))
                 .line_height(px(p.level.line_height() * z))
-                .font_weight(level_weight(p.level))
+                .font_weight(if p.strong { FontWeight::SEMIBOLD } else { level_weight(p.level) })
                 .text_color(color);
             match p.style {
                 Style::Boxed => node = node.bg(c(WHITE)).border(px(1.5 * z)).border_color(c(BOX_LINE)),
@@ -862,7 +1027,7 @@ impl MindView {
             if is_edit {
                 node = node.border(px(RING * z)).border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
                 text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(sw), px(sh))));
-            } else if is_sel && (app.mode != Mode::Palette || palette_previews) {
+            } else if is_sel && table_cell.is_none() && (app.mode != Mode::Palette || palette_previews) {
                 node = node.border(px(RING * z)).border_color(c(INK));
             }
             if let Some(d) = drag {
@@ -878,10 +1043,19 @@ impl MindView {
                     }
                 }
             }
-            let text_el = if let Some((_, ed)) = editing.filter(|(id, _)| *id == p.id) {
+            let editing_this = editing.filter(|(id, _)| *id == p.id).map(|(_, ed)| ed.clone());
+            let text_el = if let Some(ed) = &editing_this {
                 div().w(px(p.text_w * z + 8.0 * z)).child(edit_text(ed, BLUE, BLUE))
             } else {
                 div().w(px(p.text_w * z + 1.0)).child(n.text.clone())
+            };
+            let text_el = match &editing_this {
+                Some(ed) => {
+                    let (hit, el) = caret_wrap(text_el, ed, SANS, p.level.font_size() * z, if p.strong { FontWeight::SEMIBOLD } else { level_weight(p.level) }, p.level.line_height() * z, p.align, cx);
+                    new_hit = Some(hit);
+                    el
+                }
+                None => text_el,
             };
             let mut inner = div().flex().items_center().gap(px(4.0 * z)).child(text_el);
             if p.badge_before {
@@ -928,6 +1102,14 @@ impl MindView {
                 }
             }
         }
+        if let Some((r, ed)) = cell_editor {
+            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, BLUE, BLUE)), &ed, SANS, 14. * z, FontWeight::NORMAL, 20. * z, Align::Left, cx);
+            new_hit = Some(hit);
+            layer = layer.child(r.child(el));
+        }
+        if let Some(h) = new_hit {
+            self.text_hit = Some(h);
+        }
         if let Some(r) = text_rect {
             self.text_rect = r;
         }
@@ -955,6 +1137,7 @@ impl MindView {
         let left = (vw - width) / 2.0;
         let mut list = div().absolute().top(px(32.0 - self.outline_scroll)).left(px(left)).w(px(width)).flex().flex_col();
         let mut text_rect = None;
+        let mut new_hit: Option<TextHit> = None;
         for (i, id) in rows.into_iter().enumerate() {
             let n = app.doc.get(id);
             let depth = app.doc.depth(id);
@@ -997,7 +1180,10 @@ impl MindView {
             }
             let text: gpui::AnyElement = if is_edit {
                 let (_, ed) = editing.unwrap();
-                edit_text(ed, BLUE, BLUE).into_any_element()
+                let size = if depth == 0 { 17.0 } else { 14.0 };
+                let (hit, el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(ed, BLUE, BLUE)), ed, SANS, size, level_weight(level), size * 1.4, Align::Left, cx);
+                new_hit = Some(hit);
+                el.into_any_element()
             } else {
                 div().flex_1().min_w_0().truncate().child(n.text.clone()).into_any_element()
             };
@@ -1020,6 +1206,9 @@ impl MindView {
         }
         if let Some(r) = text_rect {
             self.text_rect = r;
+        }
+        if let Some(h) = new_hit {
+            self.text_hit = Some(h);
         }
         div().absolute().left_0().top_0().w(px(vw)).h(px(vh)).overflow_hidden().on_scroll_wheel(cx.listener(Self::on_scroll)).child(list)
     }
@@ -1151,6 +1340,7 @@ impl MindView {
             PaletteKind::Open => "Open",
             PaletteKind::SaveAs => "Save as",
             PaletteKind::NewMap => "New map",
+            PaletteKind::Fields => "Field",
         };
         let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
         let count = match pal.kind {
@@ -1165,6 +1355,9 @@ impl MindView {
         let sheet_h = 46.0 + shown as f32 * 34.0 + 40.0;
         self.text_rect = Bounds::new(point(px(left + 16.0), px(vh - bottom - sheet_h)), gpui::size(px(width - 32.0), px(44.)));
 
+        let input = self.app.palette.as_ref().unwrap().input.clone();
+        let (hit, input_el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(&input, SHEET_MARK, GROUND)), &input, MONO, 14., FontWeight::NORMAL, 20., Align::Left, cx);
+        self.text_hit = Some(hit);
         let app = &self.app;
         let pal = app.palette.as_ref().unwrap();
         let mut sheet = div()
@@ -1191,7 +1384,7 @@ impl MindView {
                     .text_size(px(14.))
                     .text_color(c(GROUND))
                     .child(div().text_color(c(SHEET_MUTED)).child(prefix))
-                    .child(div().flex_1().min_w_0().child(edit_text(&pal.input, SHEET_MARK, GROUND)))
+                    .child(input_el)
                     .child(div().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(count)),
             );
 
@@ -1220,6 +1413,7 @@ impl MindView {
                 (Row::Node(_), PaletteKind::LinkTo) => "Link to",
                 (Row::Node(_), _) => "Nodes",
                 (Row::Path(..), _) => "Recent maps",
+                (Row::Field(..), _) => "Fields of this node",
             };
             if section != last_section {
                 body = body.child(div().px(px(16.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).child(section.to_uppercase()));
@@ -1244,6 +1438,9 @@ impl MindView {
                         .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(cmd.detail))
                         .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(c(SHEET_MUTED)).child(cmd.keys))
                 }
+                Row::Field(name, marks, value) => r
+                    .child(div().flex_none().w(px(160.)).child(styled(name, marks, mark)))
+                    .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(if value.is_empty() { "empty".to_string() } else { value.clone() })),
                 Row::Template(ti, marks) => {
                     let t = &TEMPLATES[*ti];
                     r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(t.detail))
@@ -1323,12 +1520,21 @@ impl MindView {
 
     fn render_note(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let app = &self.app;
-        let editing = app.editing_note();
-        let id = editing.map(|(id, _)| id).unwrap_or(app.selected);
+        let in_table = app.doc.layout == crate::doc::LayoutKind::TreeTable && !app.outline;
+        let field = app.editing_field().filter(|_| !in_table).map(|(f, ed)| (f.name.clone(), ed.clone()));
+        // A document shows notes inline; only the editor needs the panel.
+        let inline_notes = app.doc.layout == crate::doc::LayoutKind::Document && !app.outline;
+        let editing = app.editing_note().map(|(id, ed)| (id, ed.clone()));
+        let id = editing.as_ref().map(|(id, _)| *id).unwrap_or(app.selected);
         let n = app.doc.get(id);
-        if editing.is_none() && (n.note.is_empty() || app.mode == Mode::Insert) {
+        if field.is_none() && editing.is_none() && (n.note.is_empty() || app.mode == Mode::Insert || inline_notes) {
             return None;
         }
+        let label = match &field {
+            Some((name, _)) => format!("FIELD · {}", name.to_uppercase()),
+            None => "NOTE".to_string(),
+        };
+        let editing = field.map(|(_, ed)| (id, ed)).or(editing);
         let mut panel = div()
             .absolute()
             .left(px(20.))
@@ -1348,10 +1554,12 @@ impl MindView {
             .text_size(px(13.))
             .line_height(px(19.))
             .occlude()
-            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTED)).child("NOTE"));
+            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTED)).child(label));
         if let Some((_, ed)) = editing {
             panel = panel.border_2().border_color(c(BLUE));
-            panel = panel.child(div().child(edit_text(ed, BLUE, BLUE)));
+            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, BLUE, BLUE)), &ed, SANS, 13., FontWeight::NORMAL, 19., Align::Left, cx);
+            self.text_hit = Some(hit);
+            panel = panel.child(el);
             let vh = self.viewport.1;
             self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(400.), px(120.)));
         } else {
@@ -1377,6 +1585,7 @@ impl MindView {
                 Some(PaletteKind::MoveTo) => ("MOVE", ORANGE),
                 Some(PaletteKind::LinkTo) => ("LINK", ORANGE),
                 Some(PaletteKind::NewMap) => ("NEW", PURPLE),
+                Some(PaletteKind::Fields) => ("FIELD", TEAL),
                 _ => ("COMMAND", PURPLE),
             },
         };
@@ -1385,6 +1594,7 @@ impl MindView {
             "Any key closes".to_string()
         } else {
             match app.mode {
+                Mode::Insert if app.editing_field().is_some() => "Enter down · Tab next column · Esc done".into(),
                 Mode::Insert if app.editing_note().is_some() => "Enter new line · Esc done".into(),
                 Mode::Insert => "Enter sibling · Tab child · Esc normal".into(),
                 Mode::Palette => match app.palette.as_ref().map(|p| p.kind) {
@@ -1394,6 +1604,7 @@ impl MindView {
                     _ => "↑↓ choose · Enter go · Esc back".into(),
                 },
                 Mode::Normal if !pending.is_empty() => "waiting for key · Esc cancel".into(),
+                Mode::Normal if app.doc.layout == crate::doc::LayoutKind::TreeTable && !app.outline => "h l columns · i edit cell · Space v fields".into(),
                 Mode::Normal => "Space keys · : commands · / find".into(),
             }
         };

@@ -21,6 +21,13 @@ pub enum EditTarget {
     Note(NodeId),
 }
 
+/// Editing a named field is tracked separately because the name is a String.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldEdit {
+    pub node: NodeId,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Ex(Action, String),
@@ -28,6 +35,8 @@ pub enum Row {
     Node(NodeHit),
     Path(PathBuf, Vec<usize>),
     Template(usize, Vec<usize>),
+    /// A field of the palette's node: name, marks, current value.
+    Field(String, Vec<usize>, String),
 }
 
 pub struct Palette {
@@ -58,6 +67,10 @@ pub struct App {
     pub mode: Mode,
     pub resolver: Resolver,
     pub edit: Option<(EditTarget, TextEdit)>,
+    /// Set while editing a field; `edit` then holds a placeholder target.
+    pub field_edit: Option<FieldEdit>,
+    /// Tree table: 0 is the title column, 1.. are field columns.
+    pub col: usize,
     edit_is_new: bool,
     edit_original: String,
     undo: Vec<(Doc, NodeId)>,
@@ -97,28 +110,65 @@ pub struct Template {
     pub detail: &'static str,
     pub kind: LayoutKind,
     pub branches: &'static [&'static str],
+    /// Field columns (tree table, board cards).
+    pub columns: &'static [&'static str],
+    /// Deeper starting structure, when branches are not enough.
+    pub build: Option<fn(&mut Doc)>,
+}
+
+fn bracket_template(d: &mut Doc) {
+    for (s, qs) in [("Semi-final A", [1, 2]), ("Semi-final B", [3, 4])] {
+        let semi = d.add_child(d.root, s);
+        for q in qs {
+            let qf = d.add_child(semi, &format!("Quarter-final {q}"));
+            d.add_child(qf, &format!("Entrant {}", q * 2 - 1));
+            d.add_child(qf, &format!("Entrant {}", q * 2));
+        }
+    }
 }
 
 pub static TEMPLATES: &[Template] = &[
-    Template { name: "Mind map", detail: "Ideas branching from a central topic", kind: LayoutKind::Balanced, branches: &[] },
-    Template { name: "Logic chart", detail: "A tree that reads left to right", kind: LayoutKind::RightTree, branches: &[] },
-    Template { name: "Org chart", detail: "Teams and reporting lines, top down", kind: LayoutKind::OrgChart, branches: &[] },
-    Template { name: "Timeline", detail: "Events in order along an axis, details above and below", kind: LayoutKind::Timeline, branches: &[] },
+    Template { name: "Mind map", detail: "Ideas branching from a central topic", kind: LayoutKind::Balanced, branches: &[], columns: &[], build: None },
+    Template { name: "Logic chart", detail: "A tree that reads left to right", kind: LayoutKind::RightTree, branches: &[], columns: &[], build: None },
+    Template { name: "Org chart", detail: "Teams and reporting lines, top down", kind: LayoutKind::OrgChart, branches: &[], columns: &[], build: None },
+    Template { name: "Timeline", detail: "Events in order along an axis, details above and below", kind: LayoutKind::Timeline, branches: &[], columns: &[], build: None },
     Template {
         name: "Fishbone",
         detail: "Causes of a problem, grouped by category",
         kind: LayoutKind::Fishbone,
         branches: &["People", "Methods", "Machines", "Materials", "Measurements", "Environment"],
+        columns: &[],
+        build: None,
     },
-    Template { name: "Board", detail: "Columns of cards", kind: LayoutKind::Board, branches: &["To do", "In progress", "Done"] },
-    Template { name: "SWOT", detail: "Strengths, weaknesses, opportunities, threats", kind: LayoutKind::Matrix, branches: &["Strengths", "Weaknesses", "Opportunities", "Threats"] },
+    Template { name: "Board", detail: "Columns of cards", kind: LayoutKind::Board, branches: &["To do", "In progress", "Done"], columns: &[], build: None },
+    Template { name: "SWOT", detail: "Strengths, weaknesses, opportunities, threats", kind: LayoutKind::Matrix, branches: &["Strengths", "Weaknesses", "Opportunities", "Threats"], columns: &[], build: None },
     Template {
         name: "Priority matrix",
         detail: "Sort tasks by urgency and importance",
         kind: LayoutKind::Matrix,
         branches: &["Urgent and important", "Important, not urgent", "Urgent, not important", "Neither"],
+        columns: &[],
+        build: None,
     },
-    Template { name: "Matrix", detail: "An empty grid of cells", kind: LayoutKind::Matrix, branches: &[] },
+    Template { name: "Matrix", detail: "An empty grid of cells", kind: LayoutKind::Matrix, branches: &[], columns: &[], build: None },
+    Template {
+        name: "Document",
+        detail: "Headings, points and notes as paragraphs; exports as Markdown or PDF",
+        kind: LayoutKind::Document,
+        branches: &["Background", "Proposal", "Next steps"],
+        columns: &[],
+        build: None,
+    },
+    Template {
+        name: "Project tracker",
+        detail: "Tree table of tasks with status, owner and due date",
+        kind: LayoutKind::TreeTable,
+        branches: &["Plan", "Build", "Launch"],
+        columns: &["Status", "Owner", "Due"],
+        build: None,
+    },
+    Template { name: "Bracket", detail: "Eight entrants, quarter-finals to final", kind: LayoutKind::Bracket, branches: &[], columns: &[], build: Some(bracket_template) },
+    Template { name: "Radial map", detail: "Ideas on rings around a central topic", kind: LayoutKind::Radial, branches: &[], columns: &[], build: None },
 ];
 
 /// Where a dragged node lands relative to the node it is dropped on.
@@ -194,6 +244,8 @@ impl App {
             mode: Mode::Normal,
             resolver: Resolver::default(),
             edit: None,
+            field_edit: None,
+            col: 0,
             edit_is_new: false,
             edit_original: String::new(),
             undo: vec![],
@@ -324,9 +376,13 @@ impl App {
             Mode::Insert => {
                 if let Some((target, ed)) = &self.edit {
                     let text = ed.text.clone();
-                    match *target {
-                        EditTarget::Title(id) => self.doc.get_mut(id).text = text,
-                        EditTarget::Note(id) => self.doc.get_mut(id).note = text,
+                    if let Some(f) = self.field_edit.clone() {
+                        self.doc.set_field(f.node, &f.name, &text);
+                    } else {
+                        match *target {
+                            EditTarget::Title(id) => self.doc.get_mut(id).text = text,
+                            EditTarget::Note(id) => self.doc.get_mut(id).note = text,
+                        }
                     }
                     self.follow = true;
                 }
@@ -372,6 +428,24 @@ impl App {
         let target = *target;
         let outcome = ed.key(key);
         let text = ed.text.clone();
+        if self.field_edit.is_some() {
+            // Field cells behave like a spreadsheet: Enter goes down, Tab goes right.
+            match outcome {
+                EditOutcome::Changed => self.text_changed(),
+                EditOutcome::Moved => {}
+                EditOutcome::Ignored => return false,
+                EditOutcome::Commit => self.commit_edit(),
+                EditOutcome::CommitSibling => {
+                    self.commit_edit();
+                    self.visible_order_move(if key == "shift-enter" { -1 } else { 1 });
+                }
+                EditOutcome::CommitChild => {
+                    self.commit_edit();
+                    self.col = (self.col + 1).min(self.doc.columns.len());
+                }
+            }
+            return true;
+        }
         match outcome {
             EditOutcome::Changed => {
                 match target {
@@ -419,8 +493,32 @@ impl App {
         self.follow = true;
     }
 
+    /// Edit a named field of `node` (checkpoint first).
+    fn begin_field_edit(&mut self, node: NodeId, name: &str, replace: bool) {
+        let orig = self.doc.get(node).fields.get(name).cloned().unwrap_or_default();
+        self.edit_original = orig.clone();
+        let text = if replace { String::new() } else { orig };
+        self.field_edit = Some(FieldEdit { node, name: name.to_string() });
+        self.edit = Some((EditTarget::Note(node), TextEdit::new(&text, true, false)));
+        self.mode = Mode::Insert;
+        self.resolver.reset();
+        self.follow = true;
+    }
+
     /// The edit session was preceded by a checkpoint; drop it if nothing changed.
     fn commit_edit(&mut self) {
+        if let Some(f) = self.field_edit.take() {
+            let Some((_, ed)) = self.edit.take() else { return };
+            self.mode = Mode::Normal;
+            let v = ed.text.trim().to_string();
+            self.doc.set_field(f.node, &f.name, &v);
+            if v != self.edit_original {
+                self.touched();
+            } else if !self.undo.is_empty() {
+                self.undo.pop();
+            }
+            return;
+        }
         let Some((target, ed)) = self.edit.take() else { return };
         self.mode = Mode::Normal;
         let new_text = ed.text.trim_end().to_string();
@@ -450,6 +548,7 @@ impl App {
 
     fn cancel_edit(&mut self) {
         self.edit = None;
+        self.field_edit = None;
         self.edit_is_new = false;
         self.mode = Mode::Normal;
     }
@@ -486,6 +585,18 @@ impl App {
     pub fn apply(&mut self, a: Action) {
         let sel = self.selected;
         match a {
+            Action::Move(dir) if self.doc.layout == LayoutKind::TreeTable && !self.outline => match dir {
+                Dir::Down => self.visible_order_move(1),
+                Dir::Up => self.visible_order_move(-1),
+                Dir::Right => self.col = (self.col + 1).min(self.doc.columns.len()),
+                Dir::Left => {
+                    if self.col > 0 {
+                        self.col -= 1;
+                    } else if let Some(p) = self.doc.get(sel).parent {
+                        self.select(p);
+                    }
+                }
+            },
             Action::Move(dir) => {
                 if self.outline {
                     match dir {
@@ -494,6 +605,7 @@ impl App {
                         Dir::Left => {
                             let n = self.doc.get(sel);
                             if !n.children.is_empty() && !n.folded {
+                                self.checkpoint();
                                 self.doc.get_mut(sel).folded = true;
                                 self.touched();
                             } else if let Some(p) = n.parent {
@@ -503,6 +615,7 @@ impl App {
                         Dir::Right => {
                             let n = self.doc.get(sel);
                             if n.folded {
+                                self.checkpoint();
                                 self.doc.get_mut(sel).folded = false;
                                 self.touched();
                             } else if let Some(c) = n.children.first() {
@@ -563,6 +676,11 @@ impl App {
                 self.begin_edit(EditTarget::Title(id), true, false);
                 self.edit_is_new = true;
                 self.touched();
+            }
+            Action::EditEnd | Action::EditStart | Action::EditReplace if self.table_field().is_some() => {
+                let name = self.table_field().unwrap();
+                self.checkpoint();
+                self.begin_field_edit(sel, &name, a == Action::EditReplace);
             }
             Action::EditEnd | Action::EditStart | Action::EditReplace => {
                 self.checkpoint();
@@ -633,10 +751,15 @@ impl App {
                     Action::Unfold => false,
                     _ => !n.folded,
                 };
+                if to == n.folded {
+                    return;
+                }
+                self.checkpoint();
                 self.doc.get_mut(sel).folded = to;
                 self.touched();
             }
             Action::FoldAll => {
+                self.checkpoint();
                 self.doc.set_fold_all(true);
                 // Keep the selection visible: climb to the first visible ancestor.
                 let path = self.doc.path(sel);
@@ -645,10 +768,12 @@ impl App {
                 self.touched();
             }
             Action::UnfoldAll => {
+                self.checkpoint();
                 self.doc.set_fold_all(false);
                 self.touched();
             }
             Action::FoldOthers => {
+                self.checkpoint();
                 self.doc.fold_others(sel);
                 self.touched();
             }
@@ -721,7 +846,33 @@ impl App {
                 self.outline = !self.outline;
                 self.follow = true;
             }
+            Action::AddField(name) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                self.checkpoint();
+                if !self.doc.columns.contains(&name) {
+                    self.doc.columns.push(name.clone());
+                    self.touched();
+                }
+                self.begin_field_edit(sel, &name, false);
+            }
+            Action::DelColumn(name) => {
+                let Some(i) = self.doc.columns.iter().position(|c| c.eq_ignore_ascii_case(name.trim())) else {
+                    self.error(format!("No column named \"{}\".", name.trim()));
+                    return;
+                };
+                self.checkpoint();
+                let removed = self.doc.columns.remove(i);
+                self.col = self.col.min(self.doc.columns.len());
+                self.touched();
+                self.info(format!("Removed the {removed} column. Values stay on the nodes; :column {removed} brings it back."));
+            }
             Action::SetLayout(k) => {
+                if k == LayoutKind::TreeTable && self.doc.columns.is_empty() {
+                    self.doc.columns = vec!["Status".into(), "Owner".into(), "Due".into()];
+                }
                 self.doc.layout = k;
                 self.touched();
                 self.fit_pending = true;
@@ -776,6 +927,14 @@ impl App {
         for b in t.branches {
             doc.add_child(doc.root, b);
         }
+        if let Some(build) = t.build {
+            build(&mut doc);
+        }
+        doc.columns = t.columns.iter().map(|c| c.to_string()).collect();
+        if t.kind == LayoutKind::TreeTable && doc.columns.is_empty() {
+            doc.columns = vec!["Status".into(), "Owner".into(), "Due".into()];
+        }
+        self.col = 0;
         self.doc = doc;
         // A path given for a file that does not exist yet is kept: that is
         // where the new map should be saved.
@@ -792,7 +951,7 @@ impl App {
         self.selected = self.doc.root;
         self.camera = (0.0, 0.0);
         self.zoom = 1.0;
-        self.fit_pending = !t.branches.is_empty();
+        self.fit_pending = !t.branches.is_empty() || t.build.is_some();
         self.begin_edit(EditTarget::Title(self.doc.root), true, false);
     }
 
@@ -845,12 +1004,16 @@ impl App {
         if on_badge {
             self.selected = id;
             self.apply(Action::ToggleFold);
+            self.follow = false;
             return;
         }
         self.selected = id;
         if count >= 2 {
             self.apply(Action::EditEnd);
         }
+        // The clicked node is on screen: moving the view under the pointer
+        // would make the next click land somewhere else.
+        self.follow = false;
     }
 
     /// Drag-and-drop of `dragged` onto `target`.
@@ -1137,6 +1300,25 @@ impl App {
                 }
                 rows.extend(t.into_iter().map(|(_, i, m)| Row::Template(i, m)));
             }
+            PaletteKind::Fields => {
+                let node = self.doc.get(pal.origin);
+                let mut names: Vec<String> = self.doc.columns.clone();
+                for k in node.fields.keys() {
+                    if !names.contains(k) {
+                        names.push(k.clone());
+                    }
+                }
+                let exact = names.iter().any(|n| n.eq_ignore_ascii_case(q.trim()));
+                for name in names {
+                    if let Some(f) = search::fuzzy(&q, &name) {
+                        let v = node.fields.get(&name).cloned().unwrap_or_default();
+                        rows.push(Row::Field(name, f.indices, v));
+                    }
+                }
+                if !q.trim().is_empty() && !exact {
+                    rows.push(Row::Ex(Action::AddField(q.trim().to_string()), format!("Add field \"{}\"", q.trim())));
+                }
+            }
             PaletteKind::LinkTo => {
                 let hits = if q.trim().is_empty() {
                     self.doc.preorder().into_iter().take(200).map(|id| NodeHit { id, score: 0, title_marks: vec![], snippet: None }).collect()
@@ -1295,6 +1477,12 @@ impl App {
                     self.open(&p);
                 }
             }
+            Some(Row::Field(name, _, _)) => {
+                self.close_palette(false);
+                self.selected = origin;
+                self.checkpoint();
+                self.begin_field_edit(origin, &name, false);
+            }
             Some(Row::Template(i, _)) => {
                 self.close_palette(false);
                 self.start_from_template(&TEMPLATES[i]);
@@ -1344,6 +1532,9 @@ impl App {
         }
     }
     pub fn editing_note(&self) -> Option<(NodeId, &TextEdit)> {
+        if self.field_edit.is_some() {
+            return None;
+        }
         match &self.edit {
             Some((EditTarget::Note(id), ed)) => Some((*id, ed)),
             _ => None,
@@ -1353,6 +1544,33 @@ impl App {
     /// Where a visual export of this map goes.
     pub fn export_path(&self, f: ExportFormat) -> Option<PathBuf> {
         self.path.as_ref().map(|p| p.with_extension(f.ext()))
+    }
+
+    /// Tree table with a field column selected: that field's name.
+    pub fn table_field(&self) -> Option<String> {
+        if self.doc.layout != LayoutKind::TreeTable || self.outline || self.col == 0 {
+            return None;
+        }
+        self.doc.columns.get(self.col - 1).cloned()
+    }
+
+    /// Move the caret of the active text field (mouse click inside the text).
+    pub fn set_cursor(&mut self, byte: usize) {
+        if let Some(f) = self.text_field() {
+            let mut b = byte.min(f.text.len());
+            while !f.text.is_char_boundary(b) {
+                b -= 1;
+            }
+            f.cursor = b;
+            f.marked = None;
+        }
+    }
+
+    pub fn editing_field(&self) -> Option<(&FieldEdit, &TextEdit)> {
+        match (&self.field_edit, &self.edit) {
+            (Some(f), Some((_, ed))) => Some((f, ed)),
+            _ => None,
+        }
     }
 
     /// The node the open palette acts on (for Move to and Link to).
@@ -1696,8 +1914,10 @@ mod tests {
         assert_eq!(a.selected, storage);
         a.click(Some(storage), 1, true);
         assert!(a.doc.get(storage).folded);
+        a.follow = false;
         a.click(Some(storage), 2, false);
         assert_eq!(a.mode, Mode::Insert);
+        assert!(!a.follow, "mouse selection never scrolls the view");
         // clicking elsewhere commits the edit
         a.insert_text("!");
         a.click(None, 1, false);
@@ -1779,6 +1999,97 @@ mod tests {
         assert_eq!(Doc::load(&p).unwrap().get(NodeId(0)).text, "Keep me");
         assert_eq!(a.recent.first(), Some(&p));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn folding_is_undoable() {
+        let mut a = built();
+        k(&mut a, "g g l z a");
+        let storage = a.selected;
+        assert!(a.doc.get(storage).folded);
+        k(&mut a, "u");
+        assert!(!a.doc.get(storage).folded);
+        k(&mut a, "ctrl-r");
+        assert!(a.doc.get(storage).folded);
+        k(&mut a, "z R u");
+        assert!(a.doc.get(storage).folded, "unfold-all undoes as one step");
+        // folding a leaf records nothing
+        let depth = a.undo.len();
+        k(&mut a, "z R l z c");
+        assert_eq!(a.undo.len(), depth + 1, "only zR counted");
+    }
+
+    #[test]
+    fn tree_table_cells_edit_like_a_spreadsheet() {
+        let mut a = built();
+        k(&mut a, "space l T");
+        assert_eq!(a.doc.columns, vec!["Status", "Owner", "Due"]);
+        k(&mut a, "g g j");
+        let storage = a.selected;
+        k(&mut a, "l i");
+        assert_eq!(a.editing_field().map(|(f, _)| f.name.clone()), Some("Status".into()));
+        typ(&mut a, "Doing");
+        k(&mut a, "tab");
+        assert_eq!(a.col, 2, "Tab moves right");
+        assert_eq!(a.doc.get(storage).fields["Status"], "Doing");
+        k(&mut a, "i");
+        typ(&mut a, "Sam");
+        k(&mut a, "enter");
+        let next = a.selected;
+        assert_ne!(next, storage, "Enter moves down a row");
+        assert_eq!(a.doc.get(storage).fields["Owner"], "Sam");
+        k(&mut a, "u");
+        assert!(!a.doc.get(storage).fields.contains_key("Owner"));
+        // h at the title column goes to the parent
+        k(&mut a, "h h h");
+        assert_eq!(a.col, 0);
+    }
+
+    #[test]
+    fn fields_palette_and_columns() {
+        let mut a = built();
+        k(&mut a, "g g l space v");
+        assert_eq!(a.palette.as_ref().unwrap().kind, PaletteKind::Fields);
+        typ(&mut a, "Due");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.columns, vec!["Due"]);
+        typ(&mut a, "Dec 1");
+        k(&mut a, "escape");
+        assert_eq!(a.doc.get(a.selected).fields["Due"], "Dec 1");
+        k(&mut a, ":");
+        typ(&mut a, "delcolumn due");
+        k(&mut a, "enter");
+        assert!(a.doc.columns.is_empty());
+        assert_eq!(a.doc.get(a.selected).fields["Due"], "Dec 1", "values are kept");
+    }
+
+    #[test]
+    fn new_templates() {
+        for (name, kind, kids) in [("bracket", LayoutKind::Bracket, 2), ("project", LayoutKind::TreeTable, 3), ("document", LayoutKind::Document, 3), ("radial", LayoutKind::Radial, 0)] {
+            let mut a = App::new(None);
+            k(&mut a, "escape space n");
+            typ(&mut a, name);
+            k(&mut a, "enter");
+            assert_eq!(a.doc.layout, kind, "{name}");
+            assert_eq!(a.doc.get(a.doc.root).children.len(), kids, "{name}");
+        }
+        let mut a = App::new(None);
+        k(&mut a, "escape space n");
+        typ(&mut a, "bracket");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.len(), 1 + 2 + 4 + 8);
+    }
+
+    #[test]
+    fn click_places_the_caret() {
+        let mut a = built();
+        k(&mut a, "g g i");
+        a.set_cursor(2);
+        a.insert_text("X");
+        assert_eq!(a.doc.get(a.doc.root).text, "PlXan");
+        a.set_cursor(999);
+        a.insert_text("!");
+        assert_eq!(a.doc.get(a.doc.root).text, "PlXan!");
     }
 
     #[test]

@@ -32,6 +32,10 @@ pub enum Level {
     Root,
     Branch,
     Leaf,
+    /// Captions, table headers, field values on cards.
+    Small,
+    /// Leaf size, semibold (document sub-headings, table group rows).
+    Heading,
 }
 
 impl Level {
@@ -46,14 +50,16 @@ impl Level {
         match self {
             Level::Root => 24.0,
             Level::Branch => 16.0,
-            Level::Leaf => 14.0,
+            Level::Leaf | Level::Heading => 14.0,
+            Level::Small => 12.0,
         }
     }
     pub fn line_height(self) -> f32 {
         match self {
             Level::Root => 32.0,
             Level::Branch => 24.0,
-            Level::Leaf => 20.0,
+            Level::Leaf | Level::Heading => 20.0,
+            Level::Small => 16.0,
         }
     }
     pub fn max_text_width(self) -> f32 {
@@ -133,6 +139,8 @@ pub struct Placed {
     pub pad_y: f32,
     /// Where the fold badge sits, relative to the text.
     pub badge_before: bool,
+    /// Semibold text regardless of level (document sub-headings).
+    pub strong: bool,
 }
 
 impl Placed {
@@ -169,10 +177,34 @@ pub struct Edge {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FrameKind {
-    /// Board column background.
+    /// Board column background, table header band.
     Column,
     /// Board card / matrix cell: white with a border.
     Card,
+    /// Hairline rule (table rows).
+    Rule,
+}
+
+/// Text that is drawn but not selectable on its own: note paragraphs in a
+/// document, table cells and headers, field values on board cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextBlock {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub text: String,
+    pub level: Level,
+    pub strong: bool,
+    pub muted: bool,
+}
+
+/// A tree-table column: field name and horizontal extent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub name: String,
+    pub x: f32,
+    pub w: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +222,10 @@ pub struct Layout {
     pub nodes: Vec<Placed>,
     pub edges: Vec<Edge>,
     pub frames: Vec<Frame>,
+    pub texts: Vec<TextBlock>,
+    /// Tree table only: field columns (title column excluded) and row extents.
+    pub columns: Vec<Column>,
+    pub rows: HashMap<NodeId, (f32, f32)>,
     index: HashMap<NodeId, usize>,
 }
 
@@ -215,6 +251,9 @@ impl Layout {
         }
         for f in &self.frames {
             add(f.x, f.y, f.w, f.h);
+        }
+        for t in &self.texts {
+            add(t.x, t.y, t.w, t.h);
         }
         // Relationship curves can bow outside the nodes (controls bound the curve).
         for e in &self.edges {
@@ -340,7 +379,28 @@ impl<'a> Ctx<'a> {
             pad_x: spec.pad_x,
             pad_y: spec.pad_y,
             badge_before: align == Align::Right,
+            strong: false,
         }
+    }
+
+    /// Height of possibly multi-paragraph text wrapped at `w`.
+    fn block_h(&self, text: &str, level: Level, w: f32) -> f32 {
+        text.split('\n').map(|line| self.m.measure(if line.is_empty() { " " } else { line }, level, w).1 as f32 * level.line_height()).sum()
+    }
+
+    fn text_block(&self, x: f32, y: f32, w: f32, text: &str, level: Level, muted: bool) -> TextBlock {
+        TextBlock { x, y, w, h: self.block_h(text, level, w), text: text.to_string(), level, strong: false, muted }
+    }
+
+    /// Field values in column order, then any others, joined for display.
+    fn fields_line(&self, id: NodeId) -> Option<String> {
+        let f = &self.doc.get(id).fields;
+        if f.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = self.doc.columns.iter().filter_map(|c| f.get(c).cloned()).collect();
+        parts.extend(f.iter().filter(|(k, _)| !self.doc.columns.contains(k)).map(|(_, v)| v.clone()));
+        Some(parts.join(" · "))
     }
 
     // ---- indented lists (timeline, fishbone, board, matrix) ----------------
@@ -393,6 +453,10 @@ pub fn layout(doc: &Doc, m: &dyn Measure) -> Layout {
         LayoutKind::Fishbone => fishbone(&mut cx),
         LayoutKind::Board => board(&mut cx),
         LayoutKind::Matrix => matrix(&mut cx),
+        LayoutKind::Document => document(&mut cx),
+        LayoutKind::TreeTable => tree_table(&mut cx),
+        LayoutKind::Bracket => bracket(&mut cx),
+        LayoutKind::Radial => radial(&mut cx),
     };
     add_links(doc, &mut out);
     out
@@ -769,7 +833,12 @@ fn board(cx: &mut Ctx) -> Layout {
         out.push(hp);
         for c in cx.kids(*k).to_vec() {
             let card_y = y;
-            let h = cx.list_place(c, x + 16.0, card_y + 8.0, COL_W - 44.0, 2, Align::Left, &mut out);
+            let mut h = cx.list_place(c, x + 16.0, card_y + 8.0, COL_W - 44.0, 2, Align::Left, &mut out);
+            if let Some(line) = cx.fields_line(c) {
+                let t = cx.text_block(x + 16.0 + RING + PAD_X, card_y + 8.0 + h + 2.0, COL_W - 56.0, &line, Level::Small, true);
+                h += t.h + 4.0;
+                out.texts.push(t);
+            }
             let ch = h + 16.0;
             out.frames.push(Frame { x: x + 8.0, y: card_y, w: COL_W - 16.0, h: ch, kind: FrameKind::Card, color });
             y += ch + 8.0;
@@ -831,6 +900,277 @@ fn matrix(cx: &mut Ctx) -> Layout {
             out.frames.push(Frame { x, y, w: CELL_W, h: row_h[r], kind: FrameKind::Card, color });
         }
         y += row_h[r] + CELL_GAP;
+    }
+    out
+}
+
+// ---- outline document -------------------------------------------------------------------
+
+const DOC_W: f32 = 640.0;
+
+fn document(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let mut y = 0.0;
+    for id in doc.visible() {
+        let d = doc.depth(id);
+        let (spec, x, gap, strong) = match d {
+            0 => (Spec::plain(0).max(DOC_W), 0.0, 0.0, false),
+            1 => (Spec::plain(1).max(DOC_W), 0.0, 22.0, false),
+            2 => (Spec::plain(2).max(DOC_W).level(Level::Heading), 0.0, 12.0, false),
+            _ => {
+                let x = 20.0 + 20.0 * (d - 3) as f32;
+                (Spec::plain(2).max(DOC_W - x), x, 2.0, false)
+            }
+        };
+        y += gap;
+        let mut p = cx.placed(id, x, y, spec, d, if d == 0 { Side::Root } else { Side::Right }, Flow::Right, Align::Left);
+        p.strong = strong;
+        p.badge_before = false;
+        let h = p.h;
+        out.push(p);
+        if d >= 3 {
+            out.texts.push(TextBlock { x: x - 12.0, y: y + RING + PAD_Y, w: 10.0, h: 20.0, text: "•".into(), level: Level::Leaf, strong: false, muted: true });
+        }
+        y += h;
+        let note = &doc.get(id).note;
+        if !note.is_empty() {
+            let tx = x + RING + PAD_X;
+            let t = cx.text_block(tx, y + 2.0, DOC_W - tx, note, Level::Leaf, false);
+            y += t.h + 6.0;
+            out.texts.push(t);
+        }
+        if d == 0 {
+            y += 6.0;
+        }
+    }
+    out
+}
+
+// ---- tree table -------------------------------------------------------------------------
+
+const TITLE_COL_W: f32 = 380.0;
+const FIELD_COL_W: f32 = 160.0;
+const HEADER_H: f32 = 30.0;
+const INDENT: f32 = 18.0;
+
+fn tree_table(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let total_w = TITLE_COL_W + FIELD_COL_W * doc.columns.len() as f32;
+    out.frames.push(Frame { x: 0.0, y: 0.0, w: total_w, h: HEADER_H, kind: FrameKind::Column, color: None });
+    for (i, name) in doc.columns.iter().enumerate() {
+        let x = TITLE_COL_W + i as f32 * FIELD_COL_W;
+        out.columns.push(Column { name: name.clone(), x, w: FIELD_COL_W });
+        let mut t = cx.text_block(x + 10.0, 7.0, FIELD_COL_W - 20.0, name, Level::Small, true);
+        t.strong = true;
+        out.texts.push(t);
+    }
+    let mut y = HEADER_H;
+    for id in doc.visible() {
+        let d = doc.depth(id);
+        let indent = 8.0 + INDENT * d as f32;
+        let spec = Spec::plain(2).max(TITLE_COL_W - indent - 24.0).level(if d <= 1 { Level::Heading } else { Level::Leaf });
+        let mut p = cx.placed(id, indent, y + 4.0, spec, d, if d == 0 { Side::Root } else { Side::Right }, Flow::Right, Align::Left);
+        p.badge_before = false;
+        let mut row_h = p.h + 8.0;
+        let fields = &doc.get(id).fields;
+        for (i, name) in doc.columns.iter().enumerate() {
+            if let Some(v) = fields.get(name) {
+                let x = TITLE_COL_W + i as f32 * FIELD_COL_W + 10.0;
+                let t = cx.text_block(x, y + 4.0 + RING + PAD_Y, FIELD_COL_W - 20.0, v, Level::Leaf, false);
+                row_h = row_h.max(t.h + 2.0 * (RING + PAD_Y) + 8.0);
+                out.texts.push(t);
+            }
+        }
+        out.push(p);
+        out.rows.insert(id, (y, row_h));
+        y += row_h;
+        out.frames.push(Frame { x: 0.0, y: y - 0.5, w: total_w, h: 1.0, kind: FrameKind::Rule, color: None });
+    }
+    out
+}
+
+// ---- bracket ----------------------------------------------------------------------------
+
+const ROUND_GAP: f32 = 48.0;
+
+fn bracket_spec(depth: usize) -> Spec {
+    let s = Spec::plain(depth).styled(Style::Boxed, 10.0, 4.0);
+    if depth == 0 {
+        s.max(220.0).level(Level::Branch)
+    } else {
+        s.max(180.0).level(Level::Leaf)
+    }
+}
+
+impl<'a> Ctx<'a> {
+    fn br_h(&mut self, id: NodeId, depth: usize, memo: &mut HashMap<NodeId, f32>) -> f32 {
+        if let Some(h) = memo.get(&id) {
+            return *h;
+        }
+        let h = self.size(id, bracket_spec(depth)).1;
+        let kids = self.kids(id).to_vec();
+        let ch: f32 = kids.iter().map(|c| self.br_h(*c, depth + 1, memo)).sum::<f32>() + 12.0 * kids.len().saturating_sub(1) as f32;
+        let t = h.max(ch);
+        memo.insert(id, t);
+        t
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn br_place(&mut self, id: NodeId, depth: usize, top: f32, side: Side, cols: &[(f32, f32)], memo: &mut HashMap<NodeId, f32>, out: &mut Layout) {
+        let spec = bracket_spec(depth);
+        let total = self.br_h(id, depth, memo);
+        let (_, h, _) = self.size(id, spec);
+        let (cx0, cw) = cols[depth];
+        let y = top + (total - h) / 2.0;
+        let mut p = self.placed(id, cx0, y, spec, depth, side, if side == Side::Left { Flow::Left } else { Flow::Right }, Align::Center);
+        p.w = cw; // every box in a round has the round's width
+        p.badge_before = side == Side::Left;
+        out.push(p.clone());
+        let kids = self.kids(id).to_vec();
+        let ch: f32 = kids.iter().map(|c| self.br_h(*c, depth + 1, memo)).sum::<f32>() + 12.0 * kids.len().saturating_sub(1) as f32;
+        let mut ct = top + (total - ch) / 2.0;
+        for c in kids {
+            let st = self.br_h(c, depth + 1, memo);
+            self.br_place(c, depth + 1, ct, side, cols, memo, out);
+            let q = out.get(c).unwrap().clone();
+            let (from_x, to_x) = if side == Side::Left { (q.x + q.w, p.x) } else { (q.x, p.x + p.w) };
+            let mid = (from_x + to_x) / 2.0;
+            out.edges.push(Edge { pts: vec![(from_x, q.cy()), (mid, q.cy()), (mid, p.cy()), (to_x, p.cy())], shape: EdgeShape::Poly, color: q.color, width: 1.5 });
+            ct += st + 12.0;
+        }
+    }
+}
+
+fn bracket(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let kids: Vec<NodeId> = cx.kids(root).to_vec();
+    let mut memo = HashMap::new();
+    let heights: Vec<f32> = kids.iter().map(|k| cx.br_h(*k, 1, &mut memo)).collect();
+    let k = balance_split(&heights);
+    let right: Vec<NodeId> = kids[..k].to_vec();
+    let left: Vec<NodeId> = kids[k..].iter().rev().copied().collect();
+    // Round widths per depth and side.
+    let mut widths: [Vec<f32>; 2] = [vec![], vec![]];
+    for (si, list) in [&right, &left].iter().enumerate() {
+        let mut stack: Vec<(NodeId, usize)> = list.iter().map(|n| (*n, 1)).collect();
+        while let Some((n, d)) = stack.pop() {
+            let w = cx.size(n, bracket_spec(d)).0;
+            if widths[si].len() <= d {
+                widths[si].resize(d + 1, 0.0);
+            }
+            widths[si][d] = widths[si][d].max(w);
+            stack.extend(cx.kids(n).iter().map(|c| (*c, d + 1)));
+        }
+    }
+    let rs = bracket_spec(0);
+    let (rw, rh, _) = cx.size(root, rs);
+    let mut rp = cx.placed(root, -rw / 2.0, -rh / 2.0, rs, 0, Side::Root, Flow::Right, Align::Center);
+    rp.strong = true;
+    out.push(rp.clone());
+    for (si, (side, list)) in [(Side::Right, right), (Side::Left, left)].into_iter().enumerate() {
+        let mut cols = vec![(0.0, 0.0)];
+        let mut edge = if side == Side::Right { rw / 2.0 } else { -rw / 2.0 };
+        for d in 1..widths[si].len() {
+            let w = widths[si][d];
+            let x = if side == Side::Right { edge + ROUND_GAP } else { edge - ROUND_GAP - w };
+            cols.push((x, w));
+            edge = if side == Side::Right { x + w } else { x };
+        }
+        let total: f32 = list.iter().map(|c| cx.br_h(*c, 1, &mut memo)).sum::<f32>() + 24.0 * list.len().saturating_sub(1) as f32;
+        let mut top = -total / 2.0;
+        for c in list {
+            let st = cx.br_h(c, 1, &mut memo);
+            cx.br_place(c, 1, top, side, &cols, &mut memo, &mut out);
+            let q = out.get(c).unwrap().clone();
+            let (from_x, to_x) = if side == Side::Left { (q.x + q.w, rp.x) } else { (q.x, rp.x + rp.w) };
+            let mid = (from_x + to_x) / 2.0;
+            out.edges.push(Edge { pts: vec![(from_x, q.cy()), (mid, q.cy()), (mid, rp.cy()), (to_x, rp.cy())], shape: EdgeShape::Poly, color: q.color, width: 2.0 });
+            top += st + 24.0;
+        }
+    }
+    out
+}
+
+// ---- radial tree -------------------------------------------------------------------------
+
+fn radial_spec(depth: usize) -> Spec {
+    let s = Spec::plain(depth).styled(Style::Boxed, 8.0, 3.0);
+    match depth {
+        0 => s.max(220.0),
+        1 => s.max(170.0),
+        _ => s.max(150.0),
+    }
+}
+
+fn radial(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let root = doc.root;
+    // Leaves under each visible node decide how much of the circle it gets.
+    fn leaves(cx: &Ctx, id: NodeId) -> f32 {
+        let k = cx.kids(id);
+        if k.is_empty() {
+            1.0
+        } else {
+            k.iter().map(|c| leaves(cx, *c)).sum()
+        }
+    }
+    let mut ring_w: Vec<f32> = vec![];
+    for id in doc.visible() {
+        let d = doc.depth(id);
+        let (w, h, _) = cx.size(id, radial_spec(d));
+        if ring_w.len() <= d {
+            ring_w.resize(d + 1, 0.0);
+        }
+        ring_w[d] = ring_w[d].max(w.max(h));
+    }
+    let mut base = vec![0.0_f32; ring_w.len()];
+    for d in 1..ring_w.len() {
+        base[d] = base[d - 1] + ring_w[d - 1] / 2.0 + ring_w[d] / 2.0 + if d == 1 { 40.0 } else { 24.0 };
+    }
+    let mut scale = 1.0;
+    let mut out = Layout::default();
+    for _ in 0..24 {
+        out = Layout::default();
+        let mut stack: Vec<(NodeId, usize, f32, f32)> = vec![(root, 0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU)];
+        while let Some((id, d, start, span)) = stack.pop() {
+            let spec = radial_spec(d);
+            let (w, h, _) = cx.size(id, spec);
+            let theta = start + span / 2.0;
+            let r = base[d] * scale;
+            let (px, py) = (r * theta.cos(), r * theta.sin());
+            let mut p = cx.placed(id, px - w / 2.0, py - h / 2.0, spec, d, if d == 0 { Side::Root } else { Side::Right }, Flow::Right, Align::Center);
+            p.badge_before = false;
+            p.strong = d == 0;
+            out.push(p);
+            let kids = cx.kids(id).to_vec();
+            let total: f32 = kids.iter().map(|c| leaves(cx, *c)).sum();
+            let mut a = start;
+            for c in kids {
+                let s = span * leaves(cx, c) / total.max(1.0);
+                stack.push((c, d + 1, a, s));
+                a += s;
+            }
+        }
+        let overlapping = out.nodes.iter().enumerate().any(|(i, a)| {
+            out.nodes[i + 1..].iter().any(|b| a.x < b.x + b.w + 4.0 && b.x < a.x + a.w + 4.0 && a.y < b.y + b.h + 2.0 && b.y < a.y + a.h + 2.0)
+        });
+        if !overlapping {
+            break;
+        }
+        scale *= 1.15;
+    }
+    // Straight spokes from parent to child, drawn under the boxes.
+    for n in out.nodes.clone() {
+        if let Some(parent) = doc.get(n.id).parent {
+            if let Some(p) = out.get(parent) {
+                let width = if p.depth == 0 { 2.0 } else { 1.5 };
+                out.edges.push(Edge { pts: vec![(p.cx(), p.cy()), (n.cx(), n.cy())], shape: EdgeShape::Poly, color: n.color, width });
+            }
+        }
     }
     out
 }
@@ -1165,6 +1505,76 @@ pub mod tests {
         let f = &l.frames;
         assert_eq!(f[0].y, f[1].y);
         assert!(f[2].y > f[0].y && f[2].x == f[0].x);
+    }
+
+    #[test]
+    fn document_puts_notes_under_their_node() {
+        let mut d = sample();
+        d.layout = LayoutKind::Document;
+        let kids = d.get(d.root).children.clone();
+        d.get_mut(kids[0]).note = "First paragraph.\nSecond paragraph that goes on long enough to wrap onto another line here.".into();
+        let l = layout(&d, &Stub);
+        let head = l.get(kids[0]).unwrap();
+        let para = l.texts.iter().find(|t| t.text.starts_with("First")).unwrap();
+        assert!(para.y >= head.y + head.h && para.h >= 2.0 * 20.0, "note below its heading, one line per paragraph at least");
+        let next = l.get(d.get(kids[0]).children[0]).unwrap();
+        assert!(next.y >= para.y + para.h, "following node goes below the note");
+        // bullets for deep items
+        assert!(l.texts.iter().any(|t| t.text == "•"));
+    }
+
+    #[test]
+    fn tree_table_rows_and_cells() {
+        let mut d = sample();
+        d.layout = LayoutKind::TreeTable;
+        d.columns = vec!["Status".into(), "Owner".into()];
+        let kids = d.get(d.root).children.clone();
+        d.set_field(kids[1], "Owner", "Sam");
+        let l = layout(&d, &Stub);
+        assert_eq!(l.columns.len(), 2);
+        assert_eq!(l.rows.len(), d.visible().len());
+        let (ry, rh) = l.rows[&kids[1]];
+        let cell = l.texts.iter().find(|t| t.text == "Sam").unwrap();
+        assert!(cell.x >= l.columns[1].x && cell.y >= ry && cell.y + cell.h <= ry + rh);
+        // rows go down in document order, deeper rows are indented
+        let a = l.get(kids[0]).unwrap();
+        let a0 = l.get(d.get(kids[0]).children[0]).unwrap();
+        assert!(a0.y > a.y && a0.x > a.x);
+    }
+
+    #[test]
+    fn bracket_rounds_line_up() {
+        let mut d = sample();
+        d.layout = LayoutKind::Bracket;
+        let l = layout(&d, &Stub);
+        let kids = d.get(d.root).children.clone();
+        let right: Vec<&Placed> = l.nodes.iter().filter(|n| n.side == Side::Right && n.depth == 2).collect();
+        assert!(right.windows(2).all(|w| w[0].x == w[1].x && w[0].w == w[1].w), "a round is one column");
+        assert!(l.get(kids[0]).unwrap().x > l.get(d.root).unwrap().x);
+    }
+
+    #[test]
+    fn radial_rings_grow_outward() {
+        let mut d = sample();
+        d.layout = LayoutKind::Radial;
+        let l = layout(&d, &Stub);
+        let r = |n: &Placed| (n.cx().powi(2) + n.cy().powi(2)).sqrt();
+        let kids = d.get(d.root).children.clone();
+        let k = l.get(kids[0]).unwrap();
+        let g = l.get(d.get(kids[0]).children[0]).unwrap();
+        assert!(r(g) > r(k) && r(k) > 0.0);
+    }
+
+    #[test]
+    fn board_cards_show_fields() {
+        let mut d = sample();
+        d.layout = LayoutKind::Board;
+        d.columns = vec!["Due".into()];
+        let card = d.get(d.get(d.root).children[0]).children[0];
+        d.set_field(card, "Due", "Dec 1");
+        d.set_field(card, "Owner", "Sam");
+        let l = layout(&d, &Stub);
+        assert!(l.texts.iter().any(|t| t.text == "Dec 1 · Sam"));
     }
 
     #[test]

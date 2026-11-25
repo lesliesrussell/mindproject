@@ -130,13 +130,26 @@ pub fn full_text(doc: &Doc, query: &str, limit: usize) -> Vec<NodeHit> {
     for id in doc.preorder() {
         let n = doc.get(id);
         let title_l = n.text.to_lowercase();
-        let note_l = n.note.to_lowercase();
+        // Field values are searched along with the note.
+        let mut note_l = n.note.to_lowercase();
+        for v in n.fields.values() {
+            note_l.push('\n');
+            note_l.push_str(&v.to_lowercase());
+        }
         if !terms.iter().all(|t| title_l.contains(t.as_str()) || note_l.contains(t.as_str())) {
             continue;
         }
         let title_marks = char_marks(&n.text, &terms);
         let in_title = terms.iter().filter(|t| title_l.contains(t.as_str())).count() as i32;
-        let snippet = if terms.iter().any(|t| note_l.contains(t.as_str())) { Some(snippet(&n.note, &terms, 72)) } else { None };
+        let snippet = if terms.iter().any(|t| n.note.to_lowercase().contains(t.as_str())) {
+            Some(snippet(&n.note, &terms, 72))
+        } else if !terms.iter().all(|t| title_l.contains(t.as_str())) {
+            let f: Vec<String> = n.fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            let text = f.join(" · ");
+            Some(snippet(&text, &terms, 72))
+        } else {
+            None
+        };
         out.push(NodeHit { id, score: in_title, title_marks, snippet });
         if out.len() >= 500 {
             break;
@@ -252,6 +265,11 @@ mod tests {
         assert_eq!(marked.to_lowercase(), "rename");
         // all terms required
         assert_eq!(full_text(&d, "rename crash", 10).len(), 1);
+        // field values are searchable and shown as the snippet
+        d.set_field(b, "Owner", "Priya");
+        let hits = full_text(&d, "priya", 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.as_ref().unwrap().0.contains("Owner: Priya"));
         assert!(full_text(&d, "   ", 10).is_empty());
     }
 }

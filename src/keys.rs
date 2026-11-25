@@ -47,6 +47,10 @@ pub enum Action {
     ToggleOutline,
     SetLayout(crate::doc::LayoutKind),
     SetColor(Option<u8>),
+    /// Add a field name to the document's columns and edit it on the selection.
+    AddField(String),
+    /// Remove a column (values stay on the nodes).
+    DelColumn(String),
     Help,
     Quit { force: bool },
     SaveQuit,
@@ -64,6 +68,7 @@ pub enum PaletteKind {
     Open,
     NewMap,
     LinkTo,
+    Fields,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -191,8 +196,17 @@ pub static LAYOUT_MENU: Menu = Menu {
             items: &[
                 Item { key: "t", label: "Timeline", target: act!(Action::SetLayout(LayoutKind::Timeline)) },
                 Item { key: "f", label: "Fishbone", target: act!(Action::SetLayout(LayoutKind::Fishbone)) },
+                Item { key: "B", label: "Bracket", target: act!(Action::SetLayout(LayoutKind::Bracket)) },
+                Item { key: "R", label: "Radial", target: act!(Action::SetLayout(LayoutKind::Radial)) },
+            ],
+        },
+        Group {
+            name: "Pages",
+            items: &[
                 Item { key: "k", label: "Board", target: act!(Action::SetLayout(LayoutKind::Board)) },
                 Item { key: "x", label: "Matrix", target: act!(Action::SetLayout(LayoutKind::Matrix)) },
+                Item { key: "d", label: "Document", target: act!(Action::SetLayout(LayoutKind::Document)) },
+                Item { key: "T", label: "Tree table", target: act!(Action::SetLayout(LayoutKind::TreeTable)) },
             ],
         },
     ],
@@ -209,6 +223,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "s", label: "Add sibling", target: act!(Action::AddSibling { after: true }) },
                 Item { key: "r", label: "Rename", target: act!(Action::EditEnd) },
                 Item { key: "t", label: "Edit note", target: act!(Action::EditNote) },
+                Item { key: "v", label: "Fields…", target: act!(Action::OpenPalette(PaletteKind::Fields)) },
                 Item { key: "L", label: "Link to…", target: act!(Action::OpenPalette(PaletteKind::LinkTo)) },
                 Item { key: "d", label: "Delete", target: act!(Action::Cut) },
             ],
@@ -452,6 +467,12 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "type fishbone", detail: "Root is the effect, branches are cause categories", keys: "Space l f", action: || Action::SetLayout(LayoutKind::Fishbone) },
     Command { name: "type board", detail: "Top-level nodes are columns of cards", keys: "Space l k", action: || Action::SetLayout(LayoutKind::Board) },
     Command { name: "type matrix", detail: "Top-level nodes are cells in a grid", keys: "Space l x", action: || Action::SetLayout(LayoutKind::Matrix) },
+    Command { name: "type document", detail: "Headings and bullets, notes as paragraphs", keys: "Space l d", action: || Action::SetLayout(LayoutKind::Document) },
+    Command { name: "type tree-table", detail: "The outline with a column per field", keys: "Space l T", action: || Action::SetLayout(LayoutKind::TreeTable) },
+    Command { name: "type bracket", detail: "Mirrored rounds, for tournaments and playoffs", keys: "Space l B", action: || Action::SetLayout(LayoutKind::Bracket) },
+    Command { name: "type radial", detail: "Levels on rings around the root", keys: "Space l R", action: || Action::SetLayout(LayoutKind::Radial) },
+    Command { name: "fields", detail: "Edit the selected node's fields (status, owner, due…)", keys: "Space v", action: || Action::OpenPalette(PaletteKind::Fields) },
+    Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
     Command { name: "zoom fit", detail: "Fit the whole map in the window", keys: "=", action: || Action::ZoomFit },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
@@ -476,6 +497,8 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("win" | "window", true) => Action::NewWindow(None),
         ("win" | "window", false) => Action::NewWindow(Some(arg.to_string())),
         ("qa" | "qall", true) => Action::QuitApp,
+        ("column" | "col" | "field", false) => Action::AddField(arg.to_string()),
+        ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),
         ("new" | "enew", true) => Action::NewMap { force: false },
         ("new!" | "enew!", true) => Action::NewMap { force: true },
         _ => return None,

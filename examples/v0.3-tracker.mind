@@ -1,0 +1,108 @@
+{
+  "format": "mindproject/1",
+  "layout": "tree-table",
+  "columns": [
+    "Status",
+    "Owner",
+    "Due"
+  ],
+  "root": {
+    "id": "ca96d0bd",
+    "text": "v0.3",
+    "children": [
+      {
+        "id": "9e0ae832",
+        "text": "Editing",
+        "fields": {
+          "Status": "Done"
+        },
+        "children": [
+          {
+            "id": "5317bd94",
+            "text": "Click places the caret",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude",
+              "Due": "Nov 25"
+            }
+          },
+          {
+            "id": "ec6cdcce",
+            "text": "Folding is undoable",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude",
+              "Due": "Nov 25"
+            }
+          }
+        ]
+      },
+      {
+        "id": "f889565b",
+        "text": "Map types",
+        "fields": {
+          "Status": "Done"
+        },
+        "children": [
+          {
+            "id": "1de8503c",
+            "text": "Outline document",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude"
+            }
+          },
+          {
+            "id": "50c0cd21",
+            "text": "Tree table",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude"
+            }
+          },
+          {
+            "id": "3f4fd195",
+            "text": "Bracket",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude"
+            }
+          },
+          {
+            "id": "3fe5bc30",
+            "text": "Radial",
+            "fields": {
+              "Status": "Done",
+              "Owner": "Claude"
+            }
+          }
+        ]
+      },
+      {
+        "id": "3671afb3",
+        "text": "Release",
+        "fields": {
+          "Status": "In progress"
+        },
+        "children": [
+          {
+            "id": "497c009c",
+            "text": "Build on macOS",
+            "fields": {
+              "Status": "To do",
+              "Owner": "Leslie"
+            }
+          },
+          {
+            "id": "4244cc31",
+            "text": "Try IME with a CJK input method",
+            "fields": {
+              "Status": "To do",
+              "Owner": "Leslie"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

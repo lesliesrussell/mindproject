@@ -1,0 +1,100 @@
+{
+  "format": "mindproject/1",
+  "layout": "radial",
+  "root": {
+    "id": "272af4b4",
+    "text": "mind",
+    "children": [
+      {
+        "id": "19ad6a54",
+        "text": "Keys",
+        "children": [
+          {
+            "id": "4e55c80a",
+            "text": "Modal"
+          },
+          {
+            "id": "62eccfc2",
+            "text": "Space leader"
+          },
+          {
+            "id": "1c7aab9d",
+            "text": "Palette"
+          }
+        ]
+      },
+      {
+        "id": "4f2c3209",
+        "text": "Map types",
+        "children": [
+          {
+            "id": "5d3e66f1",
+            "text": "Trees"
+          },
+          {
+            "id": "02837030",
+            "text": "Diagrams"
+          },
+          {
+            "id": "5a94271d",
+            "text": "Pages"
+          }
+        ]
+      },
+      {
+        "id": "e86005ba",
+        "text": "Files",
+        "children": [
+          {
+            "id": "37bee5c1",
+            "text": "JSON"
+          },
+          {
+            "id": "c2f99e77",
+            "text": "Autosave"
+          },
+          {
+            "id": "dc536b8b",
+            "text": "Recovery"
+          }
+        ]
+      },
+      {
+        "id": "b064845a",
+        "text": "Output",
+        "children": [
+          {
+            "id": "358327b6",
+            "text": "PNG"
+          },
+          {
+            "id": "aafece54",
+            "text": "SVG"
+          },
+          {
+            "id": "34693c38",
+            "text": "PDF"
+          },
+          {
+            "id": "37326d29",
+            "text": "Markdown"
+          }
+        ]
+      },
+      {
+        "id": "ff4d1453",
+        "text": "Mouse",
+        "children": [
+          {
+            "id": "25afdf45",
+            "text": "Drag"
+          },
+          {
+            "id": "6c564eb4",
+            "text": "Zoom"
+          }
+        ]
+      }
+    ]
+  }
+}

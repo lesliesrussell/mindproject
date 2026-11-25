@@ -22,7 +22,7 @@
 
 use anyhow::{bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 pub const FORMAT: &str = "mindproject/1";
@@ -39,6 +39,8 @@ pub struct Node {
     pub folded: bool,
     /// Index into the branch palette; `None` inherits from the parent.
     pub color: Option<u8>,
+    /// Named values (status, owner, due…), shown as tree-table columns and on board cards.
+    pub fields: BTreeMap<String, String>,
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
 }
@@ -63,11 +65,19 @@ pub enum LayoutKind {
     Board,
     /// Matrix: top-level nodes are cells in a grid (SWOT, 2x2).
     Matrix,
+    /// Outline document: headings, bullets and notes as paragraphs.
+    Document,
+    /// Tree table: the outline with a column per field.
+    TreeTable,
+    /// Bracket: a mirrored tree with aligned rounds (tournaments, playoffs).
+    Bracket,
+    /// Radial tree: levels on rings around the root.
+    Radial,
 }
 
 impl LayoutKind {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [LayoutKind; 7] = [
+    pub const ALL: [LayoutKind; 11] = [
         LayoutKind::Balanced,
         LayoutKind::RightTree,
         LayoutKind::OrgChart,
@@ -75,6 +85,10 @@ impl LayoutKind {
         LayoutKind::Fishbone,
         LayoutKind::Board,
         LayoutKind::Matrix,
+        LayoutKind::Document,
+        LayoutKind::TreeTable,
+        LayoutKind::Bracket,
+        LayoutKind::Radial,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -85,6 +99,10 @@ impl LayoutKind {
             LayoutKind::Fishbone => "Fishbone",
             LayoutKind::Board => "Board",
             LayoutKind::Matrix => "Matrix",
+            LayoutKind::Document => "Document",
+            LayoutKind::TreeTable => "Tree table",
+            LayoutKind::Bracket => "Bracket",
+            LayoutKind::Radial => "Radial",
         }
     }
 }
@@ -103,6 +121,8 @@ pub struct Doc {
     pub root: NodeId,
     pub layout: LayoutKind,
     pub links: Vec<Link>,
+    /// Field names shown as tree-table columns, in order.
+    pub columns: Vec<String>,
 }
 
 /// A detached subtree, used for yank/paste.
@@ -110,6 +130,7 @@ pub struct Doc {
 pub struct Subtree {
     pub text: String,
     pub note: String,
+    pub fields: BTreeMap<String, String>,
     pub folded: bool,
     pub color: Option<u8>,
     pub children: Vec<Subtree>,
@@ -121,7 +142,7 @@ fn new_uid() -> String {
 
 impl Doc {
     pub fn new(root_text: &str) -> Self {
-        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: LayoutKind::Balanced, links: vec![] };
+        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: LayoutKind::Balanced, links: vec![], columns: vec![] };
         doc.root = doc.alloc(root_text, None);
         doc
     }
@@ -131,7 +152,7 @@ impl Doc {
         self.next += 1;
         self.nodes.insert(
             id,
-            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, parent, children: vec![] },
+            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, fields: BTreeMap::new(), parent, children: vec![] },
         );
         id
     }
@@ -318,6 +339,17 @@ impl Doc {
         true
     }
 
+    /// Set a field; an empty value removes it.
+    pub fn set_field(&mut self, id: NodeId, name: &str, value: &str) {
+        let v = value.trim();
+        let f = &mut self.get_mut(id).fields;
+        if v.is_empty() {
+            f.remove(name);
+        } else {
+            f.insert(name.to_string(), v.to_string());
+        }
+    }
+
     /// Add a relationship, or remove it if it already exists. Returns true if added.
     pub fn toggle_link(&mut self, from: NodeId, to: NodeId) -> bool {
         if from == to {
@@ -357,6 +389,7 @@ impl Doc {
         Subtree {
             text: n.text.clone(),
             note: n.note.clone(),
+            fields: n.fields.clone(),
             folded: n.folded,
             color: n.color,
             children: n.children.iter().map(|c| self.subtree(*c)).collect(),
@@ -370,6 +403,7 @@ impl Doc {
             n.note = t.note.clone();
             n.folded = t.folded;
             n.color = t.color;
+            n.fields = t.fields.clone();
         }
         let p = self.get_mut(parent);
         let at = at.unwrap_or(p.children.len()).min(p.children.len());
@@ -390,7 +424,7 @@ impl Doc {
             .filter(|l| self.contains(l.from) && self.contains(l.to))
             .map(|l| FileLink { from: self.get(l.from).uid.clone(), to: self.get(l.to).uid.clone() })
             .collect();
-        let file = FileDoc { format: FORMAT.into(), layout: self.layout, root: self.to_file_node(self.root), links };
+        let file = FileDoc { format: FORMAT.into(), layout: self.layout, columns: self.columns.clone(), root: self.to_file_node(self.root), links };
         let mut s = serde_json::to_string_pretty(&file).expect("serializable");
         s.push('\n');
         s
@@ -404,6 +438,7 @@ impl Doc {
             note: n.note.clone(),
             folded: n.folded,
             color: n.color,
+            fields: n.fields.clone(),
             children: n.children.iter().map(|c| self.to_file_node(*c)).collect(),
         }
     }
@@ -413,7 +448,7 @@ impl Doc {
         if !file.format.starts_with("mindproject/") {
             bail!("unknown format \"{}\" (expected \"{FORMAT}\")", file.format);
         }
-        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: file.layout, links: vec![] };
+        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: file.layout, links: vec![], columns: file.columns.clone() };
         doc.root = doc.load_node(&file.root, None);
         doc.get_mut(doc.root).folded = false;
         let by_uid: HashMap<String, NodeId> = doc.nodes.iter().map(|(id, n)| (n.uid.clone(), *id)).collect();
@@ -438,6 +473,7 @@ impl Doc {
             n.note = f.note.clone();
             n.folded = f.folded && !f.children.is_empty();
             n.color = f.color;
+            n.fields = f.fields.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
         }
         let kids: Vec<NodeId> = f.children.iter().map(|c| self.load_node(c, Some(id))).collect();
         self.get_mut(id).children = kids;
@@ -479,6 +515,8 @@ struct FileDoc {
     format: String,
     #[serde(default)]
     layout: LayoutKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    columns: Vec<String>,
     root: FileNode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<FileLink>,
@@ -506,6 +544,8 @@ struct FileNode {
     folded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<u8>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fields: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<FileNode>,
 }
@@ -516,7 +556,12 @@ pub fn to_markdown(doc: &Doc) -> String {
     fn walk(doc: &Doc, id: NodeId, depth: usize, out: &mut String) {
         let n = doc.get(id);
         let indent = "  ".repeat(depth);
-        out.push_str(&format!("{indent}- {}\n", n.text));
+        let fields: Vec<String> = n.fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        if fields.is_empty() {
+            out.push_str(&format!("{indent}- {}\n", n.text));
+        } else {
+            out.push_str(&format!("{indent}- {} ({})\n", n.text, fields.join(", ")));
+        }
         for line in n.note.lines() {
             out.push_str(&format!("{indent}  {line}\n"));
         }
@@ -605,6 +650,25 @@ mod tests {
         // unknown ids in a hand-edited file are ignored
         let j = r#"{"format":"mindproject/1","root":{"id":"r","text":"x"},"links":[{"from":"r","to":"nope"}]}"#;
         assert!(Doc::from_json(j).unwrap().links.is_empty());
+    }
+
+    #[test]
+    fn fields_and_columns_roundtrip() {
+        let (mut d, a, _, a1) = sample();
+        d.columns = vec!["Status".into(), "Due".into()];
+        d.set_field(a1, "Status", " Doing ");
+        d.set_field(a1, "Due", "2026-12-01");
+        d.set_field(a, "Status", "Done");
+        d.set_field(a, "Status", "");
+        let e = Doc::from_json(&d.to_json()).unwrap();
+        assert_eq!(e.columns, d.columns);
+        assert_eq!(e.to_json(), d.to_json());
+        assert!(d.get(a).fields.is_empty(), "empty value removes the field");
+        assert_eq!(d.get(a1).fields["Status"], "Doing");
+        assert!(to_markdown(&d).contains("- A1 (Due: 2026-12-01, Status: Doing)"));
+        let t = d.subtree(a);
+        let n = d.insert_subtree(d.root, None, &t);
+        assert_eq!(d.get(d.get(n).children[0]).fields.len(), 2, "copy keeps fields");
     }
 
     #[test]

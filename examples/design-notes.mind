@@ -1,0 +1,67 @@
+{
+  "format": "mindproject/1",
+  "layout": "document",
+  "root": {
+    "id": "cca70694",
+    "text": "mind — design notes",
+    "note": "Why the app works the way it does. Kept as a map so it can be redrawn as a document.",
+    "children": [
+      {
+        "id": "c8a29a38",
+        "text": "Principles",
+        "children": [
+          {
+            "id": "74f12bad",
+            "text": "Keyboard first",
+            "note": "Every action has a key. The mouse is a second way in, never the only one."
+          },
+          {
+            "id": "df4d2398",
+            "text": "One tree, many drawings",
+            "note": "Switching map type never changes the data, so nothing is lost by trying a different view."
+          }
+        ]
+      },
+      {
+        "id": "f21b9a84",
+        "text": "Decisions",
+        "children": [
+          {
+            "id": "c39c84e4",
+            "text": "Files are JSON",
+            "note": "One file per map, pretty-printed, empty fields omitted so diffs stay readable.",
+            "children": [
+              {
+                "id": "ec5dcebf",
+                "text": "Atomic save"
+              },
+              {
+                "id": "9451e950",
+                "text": "Autosave after 1.2 s idle"
+              }
+            ]
+          },
+          {
+            "id": "817edb0d",
+            "text": "Export draws from the same layout",
+            "note": "PNG, SVG and PDF come from one SVG built from the on-screen layout and bundled fonts."
+          }
+        ]
+      },
+      {
+        "id": "3a2aa7c3",
+        "text": "Open questions",
+        "children": [
+          {
+            "id": "fccee4d9",
+            "text": "Should themes be per map or per app?"
+          },
+          {
+            "id": "3fc7ec5b",
+            "text": "Images in nodes: embed or link?"
+          }
+        ]
+      }
+    ]
+  }
+}

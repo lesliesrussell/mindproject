@@ -23,7 +23,8 @@ fn weight(l: Level) -> u32 {
     match l {
         Level::Root => 700,
         Level::Branch => 600,
-        Level::Leaf => 400,
+        Level::Leaf | Level::Small => 400,
+        Level::Heading => 600,
     }
 }
 
@@ -45,6 +46,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         let (fill, stroke, r) = match f.kind {
             FrameKind::Column => (hex(COLUMN_BG), "none".to_string(), 6.0),
             FrameKind::Card => (hex(WHITE), hex(BOX_LINE), 4.0),
+            FrameKind::Rule => (hex(LINE), "none".to_string(), 0.0),
         };
         let _ = write!(
             out,
@@ -95,10 +97,27 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         }
     }
 
+    for t in &lay.texts {
+        let fs = t.level.font_size();
+        let lh = t.level.line_height();
+        let color = hex(if t.muted { MUTED } else { INK });
+        let w = if t.strong { 600 } else { weight(t.level) };
+        let mut i = 0;
+        for para in t.text.split('\n') {
+            let lines = if para.is_empty() { vec![String::new()] } else { m.lines(para, t.level, t.w) };
+            for line in lines {
+                let by = t.y + oy + i as f32 * lh + lh * 0.5 + fs * 0.35;
+                let _ = write!(out, r#"<text x="{:.1}" y="{by:.1}" font-size="{fs}" font-weight="{w}" fill="{color}">{}</text>"#, t.x + ox, esc(&line));
+                i += 1;
+            }
+        }
+    }
+
     for n in &lay.nodes {
         let node = doc.get(n.id);
         let (nx, ny) = (n.x + ox, n.y + oy);
         let text_color = match (n.level, n.color) {
+            (Level::Heading, _) => hex(INK),
             (Level::Branch, Some(_)) => hex(branch(n.color)),
             _ => hex(INK),
         };
@@ -135,14 +154,10 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
             Align::Center => ("middle", (inner_l + inner_r) / 2.0),
         };
         let top = ny + RING + n.pad_y;
+        let fw = if n.strong { 600 } else { weight(n.level) };
         for (i, line) in lines.iter().enumerate() {
             let by = top + i as f32 * lh + lh * 0.5 + fs * 0.35;
-            let _ = write!(
-                out,
-                r#"<text x="{tx:.1}" y="{by:.1}" font-size="{fs}" font-weight="{}" fill="{text_color}" text-anchor="{anchor}">{}</text>"#,
-                weight(n.level),
-                esc(line)
-            );
+            let _ = write!(out, r#"<text x="{tx:.1}" y="{by:.1}" font-size="{fs}" font-weight="{fw}" fill="{text_color}" text-anchor="{anchor}">{}</text>"#, esc(line));
         }
         // Fold badge and note mark sit after the text (before it on right-aligned nodes).
         let mut ex = if n.badge_before { nx + RING + n.pad_x } else { inner_r + 4.0 };

@@ -3,8 +3,9 @@
 A keyboard-first mind map and diagram tool for the desktop, written in Rust on
 [GPUI](https://crates.io/crates/gpui). Modal editing like vim, a Space leader panel that lists
 the next keys, a `:` command palette, fuzzy node search and full-text search. The mouse works
-too. One tree, drawn seven ways: mind map, logic chart, org chart, timeline, fishbone, board
-and matrix, with relationship links between any two nodes. Each map is one JSON file.
+too. One tree, drawn eleven ways: mind map, logic chart, org chart, timeline, fishbone, bracket,
+radial tree, board, matrix, outline document and tree table, with relationship links between any
+two nodes and named fields (status, owner, due…) on any node. Each map is one JSON file.
 
 ![Mind map](docs/screenshots/normal.png)
 
@@ -13,6 +14,8 @@ and matrix, with relationship links between any two nodes. Each map is one JSON 
 | ![Org chart](docs/screenshots/org-chart.png) | ![Timeline](docs/screenshots/timeline.png) |
 | ![Fishbone](docs/screenshots/fishbone.png) | ![Board](docs/screenshots/board.png) |
 | ![Matrix](docs/screenshots/matrix.png) | ![Relationship links](docs/screenshots/links.png) |
+| ![Outline document](docs/screenshots/document.png) | ![Tree table](docs/screenshots/tree-table.png) |
+| ![Bracket](docs/screenshots/bracket.png) | ![Radial tree](docs/screenshots/radial.png) |
 
 ## Build and run
 
@@ -47,10 +50,25 @@ drawn, so you can sketch as a mind map and present as a board.
 | Fishbone | `Space l f` | The root is the effect; top-level nodes are cause categories on bones |
 | Board | `Space l k` | Top-level nodes are columns; their children are cards; deeper nodes are lines on a card |
 | Matrix | `Space l x` | Top-level nodes are cells in a grid (2×2 for up to four) |
+| Document | `Space l d` | Root is the title, top-level nodes are headings, then sub-headings and bullets; notes are paragraphs |
+| Tree table | `Space l T` | The outline with a column per field; `h`/`l` move between cells, `i` edits one |
+| Bracket | `Space l B` | A mirrored tree with every round in its own aligned column (tournaments, playoffs, elimination) |
+| Radial | `Space l R` | Levels on rings around the root, each branch getting a share of the circle |
 
 **New map** (`Space n`, or `Cmd/Ctrl+N` for a new window) offers templates: mind map, logic
 chart, org chart, timeline, fishbone (People, Methods, Machines, Materials, Measurements,
-Environment), board (To do, In progress, Done), SWOT, priority matrix, and an empty matrix.
+Environment), board (To do, In progress, Done), SWOT, priority matrix, empty matrix, document
+(Background, Proposal, Next steps), project tracker (tree table with Status, Owner, Due),
+bracket (eight entrants) and radial map.
+
+**Fields:** any node can carry named values. `Space v` lists the selected node's fields; pick one
+to edit it, or type a new name to add a field. Field names become the tree table's columns
+(`:column Name` adds one, `:delcolumn Name` removes the column but keeps the values). Board cards
+show their field values under the title, the Markdown export lists them, and `Space /` searches them.
+
+In a **tree table**, `h`/`l` move between the title and field columns, `i` (or `S` to replace)
+edits the cell, `Enter` saves and moves down, `Tab` saves and moves right — like a spreadsheet.
+`Tab` and `Enter` in the title column still add a child or sibling.
 
 **Relationships:** `Space L` links the selected node to any other node, picked by name.
 Links are drawn as dashed arrows; in mind maps they route around the outside of the tree.
@@ -93,7 +111,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 `:q` (close window), `:q!`, `:wq`, `:qa` (quit all), `:new`, `:win [path]` (new window).
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
-`d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
+`v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
 `o` outline view · `l` map type… · `/` search all text · `w` save · `e` export… · `n` new map… ·
 `N` new window · `p` open recent… · `P` print… · `?` all keys.
 
@@ -103,6 +121,7 @@ Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · 
 |---|---|
 | Click | Select (and finish any edit in progress) |
 | Double-click | Rename |
+| Click inside text being edited | Move the caret there (node labels, cells, notes, the palette) |
 | Click a fold badge | Fold / unfold |
 | Drag a node onto another | Make it a child; drop near an edge to place it before or after (a blue bar shows where) |
 | Drag empty space, or scroll | Pan |
@@ -136,11 +155,12 @@ small and diff cleanly:
 {
   "format": "mindproject/1",
   "layout": "board",
+  "columns": ["Owner"],
   "root": {
     "id": "4df5294d",
     "text": "v0.2 work",
     "children": [
-      { "id": "d7a32d67", "text": "To do", "note": "Anything not started" },
+      { "id": "d7a32d67", "text": "To do", "note": "Anything not started", "fields": { "Owner": "Sam" } },
       { "id": "fae8eac6", "text": "Done", "color": 2, "folded": true, "children": [] }
     ]
   },
@@ -148,7 +168,9 @@ small and diff cleanly:
 }
 ```
 
-- `layout`: `balanced` (mind map), `right-tree`, `org-chart`, `timeline`, `fishbone`, `board`, `matrix`.
+- `layout`: `balanced` (mind map), `right-tree`, `org-chart`, `timeline`, `fishbone`, `board`,
+  `matrix`, `document`, `tree-table`, `bracket`, `radial`.
+- `columns`: field names shown as tree-table columns, in order. `fields` on a node holds the values.
 - `color`: index into the branch palette (0 blue, 1 orange, 2 teal, 3 purple, 4 magenta,
   5 olive). Without it a node inherits its branch's color.
 - `id`: stable per node; `links` refer to these ids. Links to ids that no longer exist are dropped on load.
@@ -170,7 +192,7 @@ macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 | File | |
 |---|---|
 | `src/doc.rs` | Tree model, links, editing operations, JSON format, Markdown/OPML |
-| `src/layout.rs` | The seven layouts, connectors and frames, link routing, navigation (pure, unit-tested) |
+| `src/layout.rs` | The eleven layouts, connectors, frames and text blocks, link routing, navigation (pure, unit-tested) |
 | `src/keys.rs` | Keymap tables, sequence and leader resolver, palette commands, ex commands, text editing and IME composition |
 | `src/search.rs` | Fuzzy matcher and full-text search with snippets |
 | `src/app.rs` | App state machine: modes, undo, palette, templates, mouse operations, files, autosave, conflicts, recovery |
@@ -178,10 +200,11 @@ macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 | `src/theme.rs` | Colors and bundled fonts, shared by the window and the exporters |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 
-`cargo test` runs 58 tests: the format, every layout (no overlapping nodes in any type, folded
+`cargo test` runs 69 tests: the format, every layout (no overlapping nodes in any type, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
-(building maps by keys, mouse clicks and drag-and-drop, templates, links, autosave, external
-edits and the conflict path, corrupt files, recovery on quit).
+(building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
+fields and table editing, undoing folds, autosave, external edits and the conflict path,
+corrupt files, recovery on quit).
 
 `MIND_DEBUG_KEYS=1` prints each keystroke GPUI delivers, for debugging the keymap.
 
@@ -190,8 +213,6 @@ edits and the conflict path, corrupt files, recovery on quit).
 
 ## Known limits
 
-- Clicking inside a label being edited does not move the caret; use the arrow keys.
-- Folding and unfolding are saved with the map but are not part of undo.
 - PNG export refuses images larger than 16,000 px per side; use SVG or PDF for huge maps.
 - Print hands a PDF to your viewer rather than opening the system print dialog directly.
 - IME composition is exercised on Linux; it uses the same GPUI input handler on macOS but has not

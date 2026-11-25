@@ -1,0 +1,79 @@
+{
+  "format": "mindproject/1",
+  "layout": "bracket",
+  "root": {
+    "id": "9a1fad65",
+    "text": "Instrument Sans",
+    "note": "UI font shortlist. Each round keeps the font that read better at 12–14 px on the status line and nodes.",
+    "children": [
+      {
+        "id": "6c7d9880",
+        "text": "Instrument Sans",
+        "children": [
+          {
+            "id": "8907f29e",
+            "text": "Instrument Sans",
+            "children": [
+              {
+                "id": "a5e25c63",
+                "text": "Instrument Sans"
+              },
+              {
+                "id": "081646f1",
+                "text": "Inter"
+              }
+            ]
+          },
+          {
+            "id": "57921fb7",
+            "text": "Space Grotesk",
+            "children": [
+              {
+                "id": "7659a9aa",
+                "text": "Space Grotesk"
+              },
+              {
+                "id": "5305c663",
+                "text": "Manrope"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "323da4d2",
+        "text": "IBM Plex Sans",
+        "children": [
+          {
+            "id": "23cdc30e",
+            "text": "IBM Plex Sans",
+            "children": [
+              {
+                "id": "dbbd5f7a",
+                "text": "IBM Plex Sans"
+              },
+              {
+                "id": "29b3a728",
+                "text": "Source Sans 3"
+              }
+            ]
+          },
+          {
+            "id": "62fff091",
+            "text": "DM Sans",
+            "children": [
+              {
+                "id": "f36c8671",
+                "text": "Work Sans"
+              },
+              {
+                "id": "579ce2ac",
+                "text": "DM Sans"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
