@@ -1,0 +1,77 @@
+{
+  "format": "mindproject/1",
+  "layout": "sentence",
+  "root": {
+    "id": "169dd812",
+    "text": "The old teacher gave her students a very difficult test on Friday.",
+    "children": [
+      {
+        "id": "c2bb5a71",
+        "text": "teacher",
+        "children": [
+          {
+            "id": "6b66c64b",
+            "text": "The"
+          },
+          {
+            "id": "303beb6e",
+            "text": "old"
+          }
+        ]
+      },
+      {
+        "id": "df51b437",
+        "text": "gave",
+        "children": [
+          {
+            "id": "e10efee8",
+            "text": "students",
+            "fields": {
+              "role": "indirect object"
+            },
+            "children": [
+              {
+                "id": "5fba5e0f",
+                "text": "her"
+              }
+            ]
+          },
+          {
+            "id": "638e3ac4",
+            "text": "on",
+            "fields": {
+              "role": "preposition"
+            },
+            "children": [
+              {
+                "id": "562429a9",
+                "text": "Friday"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "4f5c605e",
+        "text": "test",
+        "children": [
+          {
+            "id": "86728c87",
+            "text": "a"
+          },
+          {
+            "id": "c33cf491",
+            "text": "difficult",
+            "children": [
+              {
+                "id": "64981eac",
+                "text": "very"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "note": "Subject | verb | direct object on the baseline. \"students\" is an indirect object, \"on Friday\" a prepositional phrase, \"very\" modifies \"difficult\"."
+  }
+}

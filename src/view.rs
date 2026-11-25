@@ -855,7 +855,12 @@ impl MindView {
             .layout
             .edges
             .iter()
-            .map(|e| E { pts: e.pts.iter().map(|(x, y)| to_screen(*x, *y)).collect(), shape: e.shape, color: branch(e.color), w: (e.width * z).max(1.0) })
+            .map(|e| E {
+                pts: e.pts.iter().map(|(x, y)| to_screen(*x, *y)).collect(),
+                shape: e.shape,
+                color: if matches!(e.shape, EdgeShape::Stroke | EdgeShape::Dashed) { th().ink } else { branch(e.color) },
+                w: (e.width * z).max(1.0),
+            })
             .collect();
 
         let mut layer = div()
@@ -892,7 +897,7 @@ impl MindView {
                     let pt = |(x, y): (f32, f32)| point(px(ox + x), px(oy + y));
                     for e in &edges {
                         let mut b = PathBuilder::stroke(px(e.w));
-                        if e.shape == EdgeShape::Link {
+                        if matches!(e.shape, EdgeShape::Link | EdgeShape::Dashed) {
                             b = b.dash_array(&[px(6. * z.max(0.5)), px(4. * z.max(0.5))]);
                         }
                         match e.shape {
@@ -902,7 +907,7 @@ impl MindView {
                                 b.move_to(pt((x1, y1)));
                                 b.cubic_bezier_to(pt((x2, y2)), pt((mid, y1)), pt((mid, y2)));
                             }
-                            EdgeShape::Poly => {
+                            EdgeShape::Poly | EdgeShape::Stroke | EdgeShape::Dashed => {
                                 for (i, p) in e.pts.iter().enumerate() {
                                     if i == 0 {
                                         b.move_to(pt(*p));
@@ -1700,7 +1705,14 @@ impl MindView {
         bar.child(middle)
             .child(div().flex_none().px(px(12.)).font_family(MONO).child(if vw >= 1000.0 || app.mode != Mode::Normal { hint } else { String::new() }))
             .child(div().flex_none().px(px(8.)).font_family(MONO).child(zoom))
-            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(th().line)).child(app.doc.layout.name()))
+            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(th().line)).child(
+                if app.doc.layout == crate::doc::LayoutKind::Sentence && !app.doc.is_root(app.selected) {
+                    let set = app.doc.explicit_role(app.selected).is_some();
+                    format!("{} · {}{}", app.doc.layout.name(), app.doc.role_label(app.selected), if set { "" } else { " (position)" })
+                } else {
+                    app.doc.layout.name().to_string()
+                },
+            ))
             .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(th().line)).text_color(c(th().ink)).child(app.title()))
             .child(div().flex_none().pr(px(12.)).child(state))
     }

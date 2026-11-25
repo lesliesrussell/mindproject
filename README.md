@@ -3,8 +3,8 @@
 A keyboard-first mind map and diagram tool for the desktop, written in Rust on
 [GPUI](https://crates.io/crates/gpui). Modal editing like vim, a Space leader panel that lists
 the next keys, a `:` command palette, fuzzy node search and full-text search. The mouse works
-too. One tree, drawn eleven ways: mind map, logic chart, org chart, timeline, fishbone, bracket,
-radial tree, board, matrix, outline document and tree table, with relationship links between any
+too. One tree, drawn twelve ways: mind map, logic chart, org chart, timeline, fishbone, bracket,
+radial tree, sentence diagram, board, matrix, outline document and tree table, with relationship links between any
 two nodes and named fields (status, owner, due…) on any node. Each map is one JSON file.
 
 ![Mind map](docs/screenshots/normal.png)
@@ -16,6 +16,7 @@ two nodes and named fields (status, owner, due…) on any node. Each map is one 
 | ![Matrix](docs/screenshots/matrix.png) | ![Relationship links](docs/screenshots/links.png) |
 | ![Outline document](docs/screenshots/document.png) | ![Tree table](docs/screenshots/tree-table.png) |
 | ![Bracket](docs/screenshots/bracket.png) | ![Radial tree](docs/screenshots/radial.png) |
+| ![Sentence diagram](docs/screenshots/sentence.png) | |
 
 ## Install on macOS
 
@@ -80,12 +81,13 @@ drawn, so you can sketch as a mind map and present as a board.
 | Tree table | `Space l T` | The outline with a column per field; `h`/`l` move between cells, `i` edits one |
 | Bracket | `Space l B` | A mirrored tree with every round in its own aligned column (tournaments, playoffs, elimination) |
 | Radial | `Space l R` | Levels on rings around the root, each branch getting a share of the circle |
+| Sentence diagram | `Space l S` | Reed–Kellogg: the root is the sentence, its words on a baseline, modifiers on slants below (see below) |
 
 **New map** (`Space n`, or `Cmd/Ctrl+N` for a new window) offers templates: mind map, logic
 chart, org chart, timeline, fishbone (People, Methods, Machines, Materials, Measurements,
 Environment), board (To do, In progress, Done), SWOT, priority matrix, empty matrix, document
 (Background, Proposal, Next steps), project tracker (tree table with Status, Owner, Due),
-bracket (eight entrants) and radial map.
+bracket (eight entrants), radial map and sentence diagram (an empty subject and verb).
 
 **Fields:** any node can carry named values. `Space v` lists the selected node's fields; pick one
 to edit it, or type a new name to add a field. Field names become the tree table's columns
@@ -95,6 +97,29 @@ show their field values under the title, the Markdown export lists them, and `Sp
 In a **tree table**, `h`/`l` move between the title and field columns, `i` (or `S` to replace)
 edits the cell, `Enter` saves and moves down, `Tab` saves and moves right — like a spreadsheet.
 `Tab` and `Enter` in the title column still add a child or sibling.
+
+**Sentence diagrams** are drawn the way they are taught in school (Reed–Kellogg). You diagram
+the sentence yourself; the app draws the lines. Type the sentence as the root, then its words:
+
+- The root's children sit on the baseline. By position the first is the subject, the second the
+  verb and any after that are direct objects: a full bar before the verb, a half bar before an
+  object, a backslash before a subject complement.
+- A word's children hang below its line. By default they are modifiers (adjectives, adverbs,
+  articles) on slants; a modifier's own children hang from a short ledge at the foot of its slant.
+- `Space g` sets a word's role when its position doesn't say it: `s` subject, `v` verb,
+  `o` direct object, `c` subject complement, `m` modifier, `p` preposition (its children are its
+  objects, on a line at the foot of its slant), `i` indirect object (an empty slant under the verb),
+  `j` conjunction, `0` back to the role from position. `:role preposition` does the same.
+- A conjunction with children is a compound: the children split onto parallel lines that rejoin,
+  with the conjunction beside a dashed line. Compound subjects, verbs, objects and complements
+  work on the baseline; compound modifiers under a word. In a compound predicate, give each verb's
+  object the direct-object role to keep it on that verb's line.
+- The status line shows the selected word's role, marked "(position)" when it comes from
+  position rather than `Space g`. Roles are stored as an ordinary `role` field, so they save,
+  undo, copy and search like any other field.
+
+Three examples ship with the app: modifiers, an indirect object and a prepositional phrase; a
+compound subject and compound complement; and a compound predicate.
 
 **Relationships:** `Space L` links the selected node to any other node, picked by name.
 Links are drawn as dashed arrows; in mind maps they route around the outside of the tree.
@@ -220,7 +245,7 @@ small and diff cleanly:
 ```
 
 - `layout`: `balanced` (mind map), `right-tree`, `org-chart`, `timeline`, `fishbone`, `board`,
-  `matrix`, `document`, `tree-table`, `bracket`, `radial`.
+  `matrix`, `document`, `tree-table`, `bracket`, `radial`, `sentence`.
 - `columns`: field names shown as tree-table columns, in order. `fields` on a node holds the values.
 - `color`: index into the branch palette (0 blue, 1 orange, 2 teal, 3 purple, 4 magenta,
   5 olive). Without it a node inherits its branch's color.
@@ -271,6 +296,8 @@ corrupt files, recovery on quit).
 - Print hands a PDF to your viewer rather than opening the system print dialog directly.
 - IME composition is exercised on Linux; it uses the same GPUI input handler on macOS but has not
   been tried there with a CJK input method yet.
+- Sentence diagrams don't draw dependent clauses (the raised lines on dashed stilts) yet, and
+  words beside a slant are written level rather than along it.
 
 Fonts: Instrument Sans and IBM Plex Mono, bundled under the SIL Open Font License
 (`assets/fonts/OFL-*.txt`).

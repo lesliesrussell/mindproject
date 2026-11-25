@@ -47,6 +47,8 @@ pub enum Action {
     ToggleOutline,
     SetLayout(crate::doc::LayoutKind),
     SetColor(Option<u8>),
+    /// Sentence-diagram role by name; "auto" or empty clears it.
+    SetRole(String),
     /// "auto" or a theme name/slug.
     SetTheme(String),
     /// Add a field name to the document's columns and edit it on the selection.
@@ -183,6 +185,37 @@ pub static EXPORT_MENU: Menu = Menu {
     }],
 };
 
+pub static ROLE_MENU: Menu = Menu {
+    id: "g",
+    title: "Sentence role",
+    groups: &[
+        Group {
+            name: "Baseline",
+            items: &[
+                Item { key: "s", label: "Subject", target: act!(Action::SetRole("subject".into())) },
+                Item { key: "v", label: "Verb", target: act!(Action::SetRole("verb".into())) },
+                Item { key: "o", label: "Direct object", target: act!(Action::SetRole("direct object".into())) },
+                Item { key: "c", label: "Subject complement", target: act!(Action::SetRole("subject complement".into())) },
+            ],
+        },
+        Group {
+            name: "Below the line",
+            items: &[
+                Item { key: "m", label: "Modifier", target: act!(Action::SetRole("modifier".into())) },
+                Item { key: "p", label: "Preposition", target: act!(Action::SetRole("preposition".into())) },
+                Item { key: "i", label: "Indirect object", target: act!(Action::SetRole("indirect object".into())) },
+            ],
+        },
+        Group {
+            name: "Compound",
+            items: &[
+                Item { key: "j", label: "Conjunction", target: act!(Action::SetRole("conjunction".into())) },
+                Item { key: "0", label: "From position", target: act!(Action::SetRole(String::new())) },
+            ],
+        },
+    ],
+};
+
 pub static LAYOUT_MENU: Menu = Menu {
     id: "l",
     title: "Draw this map as",
@@ -202,6 +235,7 @@ pub static LAYOUT_MENU: Menu = Menu {
                 Item { key: "f", label: "Fishbone", target: act!(Action::SetLayout(LayoutKind::Fishbone)) },
                 Item { key: "B", label: "Bracket", target: act!(Action::SetLayout(LayoutKind::Bracket)) },
                 Item { key: "R", label: "Radial", target: act!(Action::SetLayout(LayoutKind::Radial)) },
+                Item { key: "S", label: "Sentence diagram", target: act!(Action::SetLayout(LayoutKind::Sentence)) },
             ],
         },
         Group {
@@ -239,6 +273,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "F", label: "Fold all others", target: act!(Action::FoldOthers) },
                 Item { key: "c", label: "Color…", target: Target::Sub(&COLOR_MENU) },
                 Item { key: "m", label: "Move to…", target: act!(Action::OpenPalette(PaletteKind::MoveTo)) },
+                Item { key: "g", label: "Sentence role…", target: Target::Sub(&ROLE_MENU) },
             ],
         },
         Group {
@@ -478,6 +513,16 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "type tree-table", detail: "The outline with a column per field", keys: "Space l T", action: || Action::SetLayout(LayoutKind::TreeTable) },
     Command { name: "type bracket", detail: "Mirrored rounds, for tournaments and playoffs", keys: "Space l B", action: || Action::SetLayout(LayoutKind::Bracket) },
     Command { name: "type radial", detail: "Levels on rings around the root", keys: "Space l R", action: || Action::SetLayout(LayoutKind::Radial) },
+    Command { name: "type sentence-diagram", detail: "Reed–Kellogg: the root is the sentence, its words on a baseline", keys: "Space l S", action: || Action::SetLayout(LayoutKind::Sentence) },
+    Command { name: "role subject", detail: "Sentence diagram: before the full bar", keys: "Space g s", action: || Action::SetRole("subject".into()) },
+    Command { name: "role verb", detail: "Sentence diagram: after the full bar", keys: "Space g v", action: || Action::SetRole("verb".into()) },
+    Command { name: "role direct-object", detail: "Sentence diagram: after a half bar", keys: "Space g o", action: || Action::SetRole("direct object".into()) },
+    Command { name: "role subject-complement", detail: "Sentence diagram: after a backslash", keys: "Space g c", action: || Action::SetRole("subject complement".into()) },
+    Command { name: "role modifier", detail: "Sentence diagram: on a slant under its word", keys: "Space g m", action: || Action::SetRole("modifier".into()) },
+    Command { name: "role preposition", detail: "Sentence diagram: slant, then its object on a line", keys: "Space g p", action: || Action::SetRole("preposition".into()) },
+    Command { name: "role indirect-object", detail: "Sentence diagram: empty slant under the verb", keys: "Space g i", action: || Action::SetRole("indirect object".into()) },
+    Command { name: "role conjunction", detail: "Sentence diagram: forks its children into a compound", keys: "Space g j", action: || Action::SetRole("conjunction".into()) },
+    Command { name: "role auto", detail: "Sentence diagram: role from position", keys: "Space g 0", action: || Action::SetRole(String::new()) },
     Command { name: "fields", detail: "Edit the selected node's fields (status, owner, due…)", keys: "Space v", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
@@ -509,6 +554,7 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("theme" | "colorscheme" | "colo", false) => Action::SetTheme(arg.to_string()),
         ("theme" | "colorscheme" | "colo", true) => Action::OpenPalette(PaletteKind::Themes),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),
+        ("role", _) => Action::SetRole(arg.to_string()),
         ("new" | "enew", true) => Action::NewMap { force: false },
         ("new!" | "enew!", true) => Action::NewMap { force: true },
         _ => return None,
@@ -687,7 +733,7 @@ mod tests {
 
     #[test]
     fn leader_keys_are_unique_per_menu() {
-        for menu in [&LEADER, &COLOR_MENU, &EXPORT_MENU, &LAYOUT_MENU] {
+        for menu in [&LEADER, &COLOR_MENU, &EXPORT_MENU, &LAYOUT_MENU, &ROLE_MENU] {
             let mut keys: Vec<&str> = menu.groups.iter().flat_map(|g| g.items.iter().map(|i| i.key)).collect();
             let n = keys.len();
             keys.sort();

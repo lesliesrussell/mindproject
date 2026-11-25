@@ -78,6 +78,17 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
                 let pts: Vec<String> = e.pts.iter().map(|(x, y)| p(*x, *y).replace(' ', ",")).collect();
                 let _ = write!(out, r#"<polyline points="{}" fill="none" stroke="{color}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#, pts.join(" "), e.width);
             }
+            EdgeShape::Stroke | EdgeShape::Dashed => {
+                let pts: Vec<String> = e.pts.iter().map(|(x, y)| p(*x, *y).replace(' ', ",")).collect();
+                let dash = if e.shape == EdgeShape::Dashed { r#" stroke-dasharray="6 4""# } else { "" };
+                let _ = write!(
+                    out,
+                    r#"<polyline points="{}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"#,
+                    pts.join(" "),
+                    hex(th().ink),
+                    e.width
+                );
+            }
             EdgeShape::Link => {
                 let (a, c1, c2, b) = (e.pts[0], e.pts[1], e.pts[2], e.pts[3]);
                 let _ = write!(

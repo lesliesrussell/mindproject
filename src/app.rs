@@ -181,6 +181,14 @@ pub static TEMPLATES: &[Template] = &[
     },
     Template { name: "Bracket", detail: "Eight entrants, quarter-finals to final", kind: LayoutKind::Bracket, branches: &[], columns: &[], build: Some(bracket_template) },
     Template { name: "Radial map", detail: "Ideas on rings around a central topic", kind: LayoutKind::Radial, branches: &[], columns: &[], build: None },
+    Template {
+        name: "Sentence diagram",
+        detail: "Reed–Kellogg: type the sentence as the root, then its words",
+        kind: LayoutKind::Sentence,
+        branches: &["", ""],
+        columns: &[],
+        build: None,
+    },
 ];
 
 /// Where a dragged node lands relative to the node it is dropped on.
@@ -955,6 +963,37 @@ impl App {
                 self.doc.layout = k;
                 self.touched();
                 self.fit_pending = true;
+            }
+            Action::SetRole(name) => {
+                use crate::doc::{Role, ROLE_FIELD};
+                if self.doc.is_root(sel) {
+                    self.info("The root holds the whole sentence. Select a word to give it a role.");
+                    return;
+                }
+                let name = name.trim();
+                let role = if name.is_empty() || name.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    match Role::parse(name) {
+                        Some(r) => Some(r),
+                        None => {
+                            let all: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
+                            self.error(format!("No role \"{name}\". Roles: {}, auto.", all.join(", ")));
+                            return;
+                        }
+                    }
+                };
+                self.checkpoint();
+                self.doc.set_field(sel, ROLE_FIELD, role.map(|r| r.key()).unwrap_or(""));
+                self.touched();
+                let shown = self.doc.role_label(sel);
+                match role {
+                    Some(_) => self.info(format!("Role: {shown}.")),
+                    None => self.info(format!("Role from position: {shown}.")),
+                }
+                if self.doc.layout != LayoutKind::Sentence {
+                    self.info(format!("Role: {shown}. Roles are drawn in the sentence diagram (Space l S)."));
+                }
             }
             Action::SetColor(c) => {
                 if self.doc.is_root(sel) {

@@ -73,11 +73,14 @@ pub enum LayoutKind {
     Bracket,
     /// Radial tree: levels on rings around the root.
     Radial,
+    /// Sentence diagram (Reed–Kellogg): the root is the sentence, its
+    /// children sit on the baseline and each word's children hang below it.
+    Sentence,
 }
 
 impl LayoutKind {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [LayoutKind; 11] = [
+    pub const ALL: [LayoutKind; 12] = [
         LayoutKind::Balanced,
         LayoutKind::RightTree,
         LayoutKind::OrgChart,
@@ -89,6 +92,7 @@ impl LayoutKind {
         LayoutKind::TreeTable,
         LayoutKind::Bracket,
         LayoutKind::Radial,
+        LayoutKind::Sentence,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -103,7 +107,70 @@ impl LayoutKind {
             LayoutKind::TreeTable => "Tree table",
             LayoutKind::Bracket => "Bracket",
             LayoutKind::Radial => "Radial",
+            LayoutKind::Sentence => "Sentence diagram",
         }
+    }
+}
+
+/// Grammatical role of a word in a sentence diagram. Stored in the node's
+/// `role` field so it saves, copies and searches like any other field; a
+/// node without one gets a role from where it sits (see `Doc::role_of`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    Subject,
+    Verb,
+    Object,
+    Indirect,
+    Complement,
+    Modifier,
+    Preposition,
+    Conjunction,
+}
+
+pub const ROLE_FIELD: &str = "role";
+
+impl Role {
+    pub const ALL: [Role; 8] =
+        [Role::Subject, Role::Verb, Role::Object, Role::Indirect, Role::Complement, Role::Modifier, Role::Preposition, Role::Conjunction];
+    /// The value written to the file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Role::Subject => "subject",
+            Role::Verb => "verb",
+            Role::Object => "direct object",
+            Role::Indirect => "indirect object",
+            Role::Complement => "subject complement",
+            Role::Modifier => "modifier",
+            Role::Preposition => "preposition",
+            Role::Conjunction => "conjunction",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Subject => "Subject",
+            Role::Verb => "Verb",
+            Role::Object => "Direct object",
+            Role::Indirect => "Indirect object",
+            Role::Complement => "Subject complement",
+            Role::Modifier => "Modifier",
+            Role::Preposition => "Preposition",
+            Role::Conjunction => "Conjunction",
+        }
+    }
+    /// Accepts the stored value plus common names and abbreviations.
+    pub fn parse(s: &str) -> Option<Role> {
+        let s = s.trim().to_ascii_lowercase().replace(['-', '_'], " ");
+        Some(match s.as_str() {
+            "subject" | "s" | "subj" => Role::Subject,
+            "verb" | "v" | "predicate" => Role::Verb,
+            "direct object" | "object" | "do" | "o" | "obj" => Role::Object,
+            "indirect object" | "indirect" | "io" | "i" => Role::Indirect,
+            "subject complement" | "complement" | "predicate nominative" | "predicate adjective" | "sc" | "c" => Role::Complement,
+            "modifier" | "adjective" | "adverb" | "article" | "m" | "adj" | "adv" => Role::Modifier,
+            "preposition" | "prep" | "p" => Role::Preposition,
+            "conjunction" | "compound" | "conj" | "j" => Role::Conjunction,
+            _ => return None,
+        })
     }
 }
 
@@ -337,6 +404,64 @@ impl Doc {
         np.folded = false;
         self.get_mut(id).parent = Some(new_parent);
         true
+    }
+
+    /// The role set on a node, if any (and if it parses).
+    pub fn explicit_role(&self, id: NodeId) -> Option<Role> {
+        self.get(id).fields.get(ROLE_FIELD).and_then(|v| Role::parse(v))
+    }
+
+    /// Role used to draw a node in a sentence diagram: the one set on it,
+    /// else one implied by position. On the baseline: subject, verb, then
+    /// direct objects. Under a preposition: its object. Under a conjunction:
+    /// whatever the compound stands for. Anywhere else: a modifier.
+    pub fn role_of(&self, id: NodeId) -> Role {
+        self.explicit_role(id).unwrap_or_else(|| self.default_role(id))
+    }
+
+    /// Role name for the status line: "Object of preposition" for a
+    /// preposition's object, else the role's own name.
+    pub fn role_label(&self, id: NodeId) -> &'static str {
+        let r = self.role_of(id);
+        let under_prep = self.get(id).parent.map(|p| self.role_of(p) == Role::Preposition).unwrap_or(false);
+        if r == Role::Object && under_prep {
+            "Object of preposition"
+        } else {
+            r.name()
+        }
+    }
+
+    /// Where a node sits on its line: like `role_of`, but a compound
+    /// (conjunction) reports the role of the slot it fills: the role set on
+    /// its first part, else the one implied by its position.
+    pub fn slot_role(&self, id: NodeId) -> Role {
+        match self.explicit_role(id) {
+            Some(Role::Conjunction) => {
+                let first = self.get(id).children.first().and_then(|c| self.explicit_role(*c));
+                match first {
+                    Some(r) if r != Role::Conjunction => r,
+                    _ => self.default_role(id),
+                }
+            }
+            None => self.default_role(id),
+            Some(r) => r,
+        }
+    }
+
+    fn default_role(&self, id: NodeId) -> Role {
+        let Some(parent) = self.get(id).parent else { return Role::Subject };
+        if parent == self.root {
+            return match self.index_in_parent(id).unwrap_or(0) {
+                0 => Role::Subject,
+                1 => Role::Verb,
+                _ => Role::Object,
+            };
+        }
+        match self.role_of(parent) {
+            Role::Conjunction => self.slot_role(parent),
+            Role::Preposition => Role::Object,
+            _ => Role::Modifier,
+        }
     }
 
     /// Set a field; an empty value removes it.

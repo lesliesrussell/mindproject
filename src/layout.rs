@@ -164,6 +164,10 @@ pub enum EdgeShape {
     /// Relationship: dashed cubic curve `[start, control, control, end]`
     /// with an arrowhead at the end.
     Link,
+    /// Straight segments in the ink color (sentence diagram lines).
+    Stroke,
+    /// Dashed straight segments in the ink color (sentence diagram conjunctions).
+    Dashed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -457,6 +461,7 @@ pub fn layout(doc: &Doc, m: &dyn Measure) -> Layout {
         LayoutKind::TreeTable => tree_table(&mut cx),
         LayoutKind::Bracket => bracket(&mut cx),
         LayoutKind::Radial => radial(&mut cx),
+        LayoutKind::Sentence => sentence(&mut cx),
     };
     add_links(doc, &mut out);
     out
@@ -805,6 +810,257 @@ fn fishbone(cx: &mut Ctx) -> Layout {
     }
     out.edges.insert(0, Edge { pts: vec![(leftmost.min(-80.0), spine_y), (0.0, spine_y)], shape: EdgeShape::Poly, color: None, width: 3.0 });
     out
+}
+
+// ---- sentence diagram (Reed–Kellogg) -------------------------------------------------
+//
+// Words sit on horizontal lines. The root's children form the baseline:
+// subject | verb | object, with a full bar before the verb, a half bar before
+// a direct object and a backslash before a subject complement. Each word's
+// other children hang below its line: modifiers on slants (word beside the
+// slant), prepositions on a slant with their object on a horizontal, indirect
+// objects on an empty slant and horizontal. A conjunction node forks its
+// children onto parallel lines joined by a dashed line.
+
+/// Slant depth for modifiers, and for prepositions and indirect objects.
+const SL_MOD: f32 = 44.0;
+const SL_PREP: f32 = 68.0;
+/// Horizontal run per unit of slant depth.
+const SLANT: f32 = 0.5;
+/// Horizontal run of a compound fork's diverging and converging lines.
+const FORK: f32 = 36.0;
+const HANG_GAP: f32 = 14.0;
+
+fn sentence(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let mut x = 0.0;
+    for (i, k) in cx.kids(root).to_vec().into_iter().enumerate() {
+        if i > 0 {
+            x = sl_separator(&mut out, doc.slot_role(k), x, 0.0);
+        }
+        x += sl_slot(cx, k, x, 0.0, Level::Branch, true, 1, &mut out).0;
+    }
+    // The sentence itself, above the diagram.
+    let (min_x, min_y, _, _) = out.bounds();
+    let rs = Spec::plain(0).level(Level::Branch).max(640.0);
+    let (_, rh, _) = cx.size(root, rs);
+    let p = cx.placed(root, min_x.min(0.0), min_y.min(-40.0) - rh - 28.0, rs, 0, Side::Root, Flow::Down, Align::Left);
+    out.push(p);
+    out
+}
+
+fn sl_line(out: &mut Layout, a: (f32, f32), b: (f32, f32), width: f32) {
+    out.edges.push(Edge { pts: vec![a, b], shape: EdgeShape::Stroke, color: None, width });
+}
+
+/// Draw the divider before a word on a line and the line across the gap.
+/// Returns where the word's own line starts.
+fn sl_separator(out: &mut Layout, role: crate::doc::Role, x: f32, ly: f32) -> f32 {
+    use crate::doc::Role;
+    let bx = x + 12.0;
+    match role {
+        Role::Subject | Role::Verb => sl_line(out, (bx, ly - 30.0), (bx, ly + 14.0), 2.0),
+        // Leans back toward the subject.
+        Role::Complement => sl_line(out, (bx - 7.0, ly - 28.0), (bx + 7.0, ly), 2.0),
+        _ => sl_line(out, (bx, ly - 28.0), (bx, ly), 2.0),
+    }
+    sl_line(out, (x, ly), (x + 24.0, ly), 2.0);
+    x + 24.0
+}
+
+/// A word, or a compound of words, on a line at height `ly` starting at `x`.
+/// Returns (width, depth below the line).
+#[allow(clippy::too_many_arguments)]
+fn sl_slot(cx: &Ctx, id: NodeId, x: f32, ly: f32, level: Level, center: bool, depth: usize, out: &mut Layout) -> (f32, f32) {
+    if cx.doc.role_of(id) == crate::doc::Role::Conjunction && !cx.kids(id).is_empty() {
+        sl_fork(cx, id, x, ly, level, center, depth, out)
+    } else {
+        sl_word(cx, id, x, ly, level, depth, out)
+    }
+}
+
+fn sl_word(cx: &Ctx, id: NodeId, x: f32, ly: f32, level: Level, depth: usize, out: &mut Layout) -> (f32, f32) {
+    use crate::doc::Role;
+    let spec = Spec::plain(1).level(level).max(220.0);
+    let (nw, nh, _) = cx.size(id, spec);
+    let mut p = cx.placed(id, x + 6.0, ly - nh + 2.0, spec, depth, Side::Right, Flow::Down, Align::Left);
+    p.badge_before = false;
+    out.push(p);
+    let width = if level == Level::Branch { 2.0 } else { 1.5 };
+    let (cont, hang): (Vec<NodeId>, Vec<NodeId>) =
+        cx.kids(id).iter().partition(|c| matches!(cx.doc.explicit_role(**c), Some(Role::Verb | Role::Object | Role::Complement)));
+    let mut hx = x + 12.0;
+    let mut below: f32 = 0.0;
+    for h in hang {
+        let (w, d) = sl_hang(cx, h, hx, ly, depth + 1, out);
+        hx += w + HANG_GAP;
+        below = below.max(d);
+    }
+    let len = (nw + 12.0).max(hx - x - HANG_GAP + 10.0).max(48.0);
+    sl_line(out, (x, ly), (x + len, ly), width);
+    let mut w = len;
+    // Objects and complements set on a word continue its line (compound predicates).
+    for c in cont {
+        let nx = sl_separator(out, cx.doc.slot_role(c), x + w, ly);
+        let (cw, cb) = sl_slot(cx, c, nx, ly, level, true, depth + 1, out);
+        w = nx - x + cw;
+        below = below.max(cb);
+    }
+    (w, below)
+}
+
+/// Move everything placed since (`n0`, `e0`) down by `dy`.
+fn sl_shift(out: &mut Layout, n0: usize, e0: usize, dy: f32) {
+    for n in &mut out.nodes[n0..] {
+        n.y += dy;
+    }
+    for e in &mut out.edges[e0..] {
+        for p in &mut e.pts {
+            p.1 += dy;
+        }
+    }
+}
+
+/// A compound: the children of a conjunction on parallel lines that split
+/// from and rejoin the line at `ly`, with the conjunction on a dashed line.
+#[allow(clippy::too_many_arguments)]
+fn sl_fork(cx: &Ctx, id: NodeId, x: f32, ly: f32, level: Level, center: bool, depth: usize, out: &mut Layout) -> (f32, f32) {
+    let parts: Vec<NodeId> = cx.kids(id).to_vec();
+    let cs = Spec::plain(2).level(Level::Leaf).max(160.0);
+    let (cw, ch, _) = cx.size(id, cs);
+    let (n0, e0) = (out.nodes.len(), out.edges.len());
+    let mut ys = vec![];
+    let mut ws = vec![];
+    let mut bs = vec![];
+    let mut y = ly;
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            let th = cx.size(*p, Spec::plain(1).level(level).max(220.0)).1;
+            y += bs[i - 1] + th + 14.0 + if i == 1 { ch + 4.0 } else { 0.0 };
+        }
+        let (w, b) = sl_slot(cx, *p, x + FORK, y, level, false, depth + 1, out);
+        ys.push(y);
+        ws.push(w);
+        bs.push(b.max(6.0));
+    }
+    let dy = if center { -(ys[ys.len() - 1] - ys[0]) / 2.0 } else { 0.0 };
+    sl_shift(out, n0, e0, dy);
+    for y in &mut ys {
+        *y += dy;
+    }
+    let wmax = ws.iter().copied().fold(0.0, f32::max);
+    let width = if level == Level::Branch { 2.0 } else { 1.5 };
+    let end = x + FORK + wmax;
+    for (y, w) in ys.iter().zip(&ws) {
+        sl_line(out, (x, ly), (x + FORK, *y), width);
+        if *w < wmax {
+            sl_line(out, (x + FORK + w, *y), (end, *y), width);
+        }
+        sl_line(out, (end, *y), (end + FORK, ly), width);
+    }
+    // Dashed line between the first and last branch where they rejoin, with
+    // the conjunction to its left in the space under the first branch.
+    let xc = end + 10.0;
+    let at = |y: f32| y + (ly - y) * (10.0 / FORK);
+    out.edges.push(Edge { pts: vec![(xc, at(ys[0])), (xc, at(ys[ys.len() - 1]))], shape: EdgeShape::Dashed, color: None, width: 1.5 });
+    let mut p = cx.placed(id, xc - 6.0 - cw, ys[0] + bs[0] + 4.0, cs, depth, Side::Right, Flow::Right, Align::Right);
+    p.badge_before = true;
+    out.push(p);
+    let below = (ys[ys.len() - 1] + bs[bs.len() - 1] - ly).max(0.0);
+    (2.0 * FORK + wmax, below)
+}
+
+/// A word hanging below a line from (`ax`, `ay`). Returns (width, depth).
+fn sl_hang(cx: &Ctx, id: NodeId, ax: f32, ay: f32, depth: usize, out: &mut Layout) -> (f32, f32) {
+    use crate::doc::Role;
+    let ls = Spec::plain(2).level(Level::Leaf).max(180.0);
+    // A word written beside its slant, from just under the line, clear of
+    // the slant at its lowest point. Returns (right edge, bottom) relative
+    // to the attach point.
+    let (lw, lh, _) = cx.size(id, ls);
+    let label = |out: &mut Layout| -> (f32, f32) {
+        let lx = ax + SLANT * (4.0 + lh) + 2.0;
+        let mut p = cx.placed(id, lx, ay + 4.0, ls, depth, Side::Right, Flow::Down, Align::Left);
+        p.badge_before = false;
+        out.push(p);
+        (lx + lw - ax, 4.0 + lh)
+    };
+    match cx.doc.role_of(id) {
+        Role::Preposition => {
+            let objs = cx.kids(id).to_vec();
+            // Deep enough that the object's text starts below the preposition.
+            let obj_h = objs.first().map(|o| cx.size(*o, Spec::plain(2).level(Level::Leaf).max(220.0)).1).unwrap_or(0.0);
+            let d = SL_PREP.max(4.0 + lh + 4.0 + obj_h);
+            let dx = d * SLANT;
+            sl_line(out, (ax, ay), (ax + dx, ay + d), 1.5);
+            let (lr, _) = label(out);
+            let mut x = ax + dx;
+            let mut below: f32 = 0.0;
+            if objs.is_empty() {
+                sl_line(out, (x, ay + d), (x + 60.0, ay + d), 1.5);
+                x += 60.0;
+            }
+            for o in objs {
+                let (w, b) = sl_slot(cx, o, x, ay + d, Level::Leaf, false, depth + 1, out);
+                x += w;
+                below = below.max(b);
+            }
+            ((x - ax).max(lr), d + below)
+        }
+        Role::Indirect => {
+            let dx = SL_PREP * SLANT;
+            sl_line(out, (ax, ay), (ax + dx, ay + SL_PREP), 1.5);
+            let (w, b) = sl_word(cx, id, ax + dx, ay + SL_PREP, Level::Leaf, depth, out);
+            (dx + w, SL_PREP + b)
+        }
+        Role::Conjunction if !cx.kids(id).is_empty() => {
+            // Compound modifiers: slants side by side, joined near their feet.
+            let mut x = ax;
+            let mut h: f32 = SL_MOD;
+            let mut feet = vec![];
+            for p in cx.kids(id).to_vec() {
+                let (w, d) = sl_hang(cx, p, x, ay, depth + 1, out);
+                feet.push(x + SLANT * (SL_MOD - 6.0));
+                x += w + HANG_GAP;
+                h = h.max(d);
+            }
+            let fy = ay + SL_MOD - 6.0;
+            let (first, last) = (feet[0], feet[feet.len() - 1]);
+            out.edges.push(Edge { pts: vec![(first, fy), (last, fy)], shape: EdgeShape::Dashed, color: None, width: 1.5 });
+            let (cw, ch, _) = cx.size(id, ls);
+            let cy = ay + h.max(SL_MOD) + 4.0;
+            let mut p = cx.placed(id, (first + last) / 2.0 - cw / 2.0, cy, ls, depth, Side::Right, Flow::Down, Align::Center);
+            p.badge_before = false;
+            out.push(p);
+            (x - HANG_GAP - ax, cy + ch - ay)
+        }
+        _ => {
+            let kids = cx.kids(id).to_vec();
+            // With words hanging below it, the slant reaches past its own label.
+            let d = if kids.is_empty() { SL_MOD } else { SL_MOD.max(4.0 + lh + 6.0) };
+            let dx = d * SLANT;
+            sl_line(out, (ax, ay), (ax + dx, ay + d), 1.5);
+            let (lr, lb) = label(out);
+            if kids.is_empty() {
+                return (lr.max(dx), lb.max(d));
+            }
+            // Words modifying this one hang from a short ledge at the slant's foot.
+            let fy = ay + d;
+            let mut x = ax + dx + 10.0;
+            let mut last = x;
+            let mut below: f32 = 0.0;
+            for k in kids {
+                last = x;
+                let (w, kd) = sl_hang(cx, k, x, fy, depth + 1, out);
+                x += w + HANG_GAP;
+                below = below.max(kd);
+            }
+            sl_line(out, (ax + dx, fy), (last + 12.0, fy), 1.5);
+            (lr.max(x - HANG_GAP - ax), d + below)
+        }
+    }
 }
 
 // ---- board --------------------------------------------------------------------------
@@ -1633,5 +1889,79 @@ pub mod tests {
         let lines = Stub.lines("one two three four five six seven", Level::Leaf, 60.0);
         assert!(lines.len() > 1);
         assert_eq!(lines.join(" "), "one two three four five six seven");
+    }
+
+    #[test]
+    fn sentence_roles_from_position() {
+        use crate::doc::Role;
+        let mut d = Doc::new("The dog chased the cat up the tree.");
+        d.layout = LayoutKind::Sentence;
+        let s = d.add_child(d.root, "dog");
+        let v = d.add_child(d.root, "chased");
+        let o = d.add_child(d.root, "cat");
+        let the = d.add_child(s, "The");
+        let up = d.add_child(v, "up");
+        let tree = d.add_child(up, "tree");
+        assert_eq!([d.role_of(s), d.role_of(v), d.role_of(o), d.role_of(the)], [Role::Subject, Role::Verb, Role::Object, Role::Modifier]);
+        assert_eq!(d.role_of(up), Role::Modifier);
+        d.set_field(up, crate::doc::ROLE_FIELD, "prep");
+        assert_eq!(d.role_of(up), Role::Preposition);
+        assert_eq!(d.role_of(tree), Role::Object, "a preposition's child is its object");
+        // A compound fills the slot it sits in.
+        let and = d.add_child(d.root, "and");
+        d.reparent(and, d.root, Some(0));
+        d.set_field(and, crate::doc::ROLE_FIELD, "conjunction");
+        d.reparent(s, and, None);
+        assert_eq!(d.role_of(and), Role::Conjunction);
+        assert_eq!(d.slot_role(and), Role::Subject);
+        assert_eq!(d.role_of(s), Role::Subject);
+        let l = layout(&d, &Stub);
+        assert_eq!(l.nodes.len(), d.visible().len());
+        assert_no_overlap(&l, "sentence");
+        // The subject sits on the baseline (y = 0), the preposition's object below it.
+        let dog = l.get(s).unwrap();
+        assert!((dog.y + dog.h - 2.0).abs() < 0.01 || dog.y + dog.h < 0.0);
+        assert!(l.get(tree).unwrap().y > 0.0);
+        assert!(l.edges.iter().any(|e| e.shape == EdgeShape::Dashed), "compound gets a dashed conjunction line");
+    }
+
+    #[test]
+    fn sentence_examples_have_no_overlap() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let mut n = 0;
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if !p.file_name().unwrap().to_string_lossy().starts_with("sentence") {
+                continue;
+            }
+            let d = Doc::from_json(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            assert_eq!(d.layout, LayoutKind::Sentence);
+            let l = layout(&d, &Stub);
+            assert_eq!(l.nodes.len(), d.visible().len(), "{p:?}");
+            assert_no_overlap(&l, &p.to_string_lossy());
+            // Every word clears every line it is not written on: no text box is
+            // crossed by a line segment through its interior.
+            for node in &l.nodes {
+                for edge in &l.edges {
+                    for w in edge.pts.windows(2) {
+                        assert!(!segment_crosses(w[0], w[1], node), "{p:?}: a line crosses \"{}\"", d.get(node.id).text);
+                    }
+                }
+            }
+            n += 1;
+        }
+        assert_eq!(n, 3);
+    }
+
+    /// Whether a segment passes through the inside of a node's text box
+    /// (shrunk by its padding so lines may touch the box edge).
+    fn segment_crosses(a: (f32, f32), b: (f32, f32), p: &Placed) -> bool {
+        let (x0, y0) = (p.x + RING + p.pad_x, p.y + RING + p.pad_y + 2.0);
+        let (x1, y1) = (p.x + p.w - RING - p.pad_x, p.y + p.h - RING - p.pad_y - 2.0);
+        (0..=40).any(|i| {
+            let t = i as f32 / 40.0;
+            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            x > x0 && x < x1 && y > y0 && y < y1
+        })
     }
 }

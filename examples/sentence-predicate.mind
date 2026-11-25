@@ -1,0 +1,62 @@
+{
+  "format": "mindproject/1",
+  "layout": "sentence",
+  "root": {
+    "id": "1a5d268d",
+    "text": "Grandpa planted the tomatoes and watered the beans.",
+    "children": [
+      {
+        "id": "b60c589a",
+        "text": "Grandpa"
+      },
+      {
+        "id": "1f13730d",
+        "text": "and",
+        "fields": {
+          "role": "conjunction"
+        },
+        "children": [
+          {
+            "id": "22c3f8c5",
+            "text": "planted",
+            "children": [
+              {
+                "id": "63de51b4",
+                "text": "tomatoes",
+                "fields": {
+                  "role": "direct object"
+                },
+                "children": [
+                  {
+                    "id": "57be612f",
+                    "text": "the"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "d22a56a5",
+            "text": "watered",
+            "children": [
+              {
+                "id": "9db40709",
+                "text": "beans",
+                "fields": {
+                  "role": "direct object"
+                },
+                "children": [
+                  {
+                    "id": "b364b80d",
+                    "text": "the"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "note": "Compound predicate: each verb keeps its own direct object."
+  }
+}

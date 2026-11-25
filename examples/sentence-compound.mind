@@ -1,0 +1,92 @@
+{
+  "format": "mindproject/1",
+  "layout": "sentence",
+  "root": {
+    "id": "fc45869d",
+    "text": "My sister and her friend were tired but happy after the long race.",
+    "children": [
+      {
+        "id": "26299dc7",
+        "text": "and",
+        "fields": {
+          "role": "conjunction"
+        },
+        "children": [
+          {
+            "id": "13cf151f",
+            "text": "sister",
+            "children": [
+              {
+                "id": "f94a84a1",
+                "text": "My"
+              }
+            ]
+          },
+          {
+            "id": "baf16c2a",
+            "text": "friend",
+            "children": [
+              {
+                "id": "404a295a",
+                "text": "her"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "d7f9a549",
+        "text": "were",
+        "children": [
+          {
+            "id": "12b9bd73",
+            "text": "after",
+            "fields": {
+              "role": "preposition"
+            },
+            "children": [
+              {
+                "id": "16fd522a",
+                "text": "race",
+                "children": [
+                  {
+                    "id": "e214b721",
+                    "text": "the"
+                  },
+                  {
+                    "id": "3e43cff2",
+                    "text": "long"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "73e14d2a",
+        "text": "but",
+        "fields": {
+          "role": "conjunction"
+        },
+        "children": [
+          {
+            "id": "c97c2a90",
+            "text": "tired",
+            "fields": {
+              "role": "subject complement"
+            }
+          },
+          {
+            "id": "666516dc",
+            "text": "happy",
+            "fields": {
+              "role": "subject complement"
+            }
+          }
+        ]
+      }
+    ],
+    "note": "Compound subject and compound subject complement, each on a fork with its conjunction on the dashed line."
+  }
+}
