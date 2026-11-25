@@ -85,7 +85,7 @@ fn caret_wrap(el: gpui::Div, ed: &TextEdit, family: &'static str, size: f32, wei
 /// Byte index in `display` closest to `local` (relative to the text's
 /// top-left), following GPUI's wrapping at `wrap_w`.
 fn index_for_point(ts: &WindowTextSystem, h: &TextHit, wrap_w: f32, local: (f32, f32)) -> usize {
-    let run = TextRun { len: h.display.len(), font: font(h.family, h.weight), color: c(INK), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: h.display.len(), font: font(h.family, h.weight), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
     let Ok(paras) = ts.shape_text(SharedString::from(h.display.clone()), px(h.size), &[run], Some(px(wrap_w + 1.0)), None) else {
         return h.display.len();
     };
@@ -148,7 +148,7 @@ pub struct GpuiMeasure {
 
 impl GpuiMeasure {
     fn shape(&self, text: &str, level: Level, max_width: f32) -> Option<Vec<gpui::WrappedLine>> {
-        let run = TextRun { len: text.len(), font: font(SANS, level_weight(level)), color: c(INK), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: text.len(), font: font(SANS, level_weight(level)), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
         self.ts.shape_text(SharedString::from(text.to_string()), px(level.font_size()), &[run], Some(px(max_width)), None).ok().map(|v| v.into_iter().collect())
     }
 }
@@ -369,6 +369,9 @@ impl MindView {
 
     /// Apply requests the app made that need the window or the platform.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.app.theme_changed) {
+            cx.refresh_windows();
+        }
         if let Some(p) = self.app.new_window.take() {
             let pick = p.is_none();
             cx.defer(move |cx| open_map_window(cx, p, pick));
@@ -752,12 +755,12 @@ fn kc(label: &str) -> gpui::Div {
         .min_w(px(20.))
         .px(px(5.))
         .border_1()
-        .border_color(c(MUTED))
+        .border_color(c(th().sheet_muted))
         .rounded(px(3.))
         .font_family(MONO)
         .text_size(px(12.))
         .line_height(px(18.))
-        .text_color(c(GROUND))
+        .text_color(c(th().sheet_text))
         .flex()
         .justify_center()
         .child(label.to_string())
@@ -781,6 +784,7 @@ impl Render for MindView {
         let (vw, vh): (f32, f32) = (vp.width.into(), vp.height.into());
         self.viewport = (vw, vh);
         self.text_hit = None;
+        crate::theme::apply(matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark));
         let map_h = vh - STATUS_H;
         let measure = GpuiMeasure { ts: window.text_system().clone() };
         self.app.relayout(&measure);
@@ -794,9 +798,9 @@ impl Render for MindView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(c(GROUND))
+            .bg(c(th().ground))
             .font_family(SANS)
-            .text_color(c(INK));
+            .text_color(c(th().ink));
 
         root = if self.app.outline { root.child(self.render_outline(vw, map_h, cx)) } else { root.child(self.render_map(vw, map_h, cx)) };
 
@@ -872,9 +876,9 @@ impl MindView {
             let (sx, sy) = to_screen(f.x, f.y);
             let mut d = div().absolute().left(px(sx)).top(px(sy)).w(px(f.w * z)).h(px(f.h * z));
             d = match f.kind {
-                FrameKind::Column => d.bg(c(COLUMN_BG)).rounded(px(6. * z)),
-                FrameKind::Card => d.bg(c(WHITE)).border_1().border_color(c(BOX_LINE)).rounded(px(4. * z)),
-                FrameKind::Rule => d.h(px(1.)).bg(c(LINE)),
+                FrameKind::Column => d.bg(c(th().column_bg)).rounded(px(6. * z)),
+                FrameKind::Card => d.bg(c(th().surface)).border_1().border_color(c(th().box_line)).rounded(px(4. * z)),
+                FrameKind::Rule => d.h(px(1.)).bg(c(th().line)),
             };
             layer = layer.child(d);
         }
@@ -959,16 +963,16 @@ impl MindView {
                     .text_size(px(t.level.font_size() * z))
                     .line_height(px(t.level.line_height() * z))
                     .font_weight(if t.strong { FontWeight::SEMIBOLD } else { level_weight(t.level) })
-                    .text_color(c(if t.muted { MUTED } else { INK }))
+                    .text_color(c(if t.muted { th().muted } else { th().ink }))
                     .child(t.text.clone()),
             );
         }
         let mut cell_editor = None;
         if let Some((x, y, w, h)) = table_cell {
             let (sx, sy) = to_screen(x, y);
-            let mut r = div().absolute().left(px(sx)).top(px(sy)).w(px(w * z)).h(px(h * z)).border(px(RING * z)).border_color(c(INK)).rounded(px(3. * z));
+            let mut r = div().absolute().left(px(sx)).top(px(sy)).w(px(w * z)).h(px(h * z)).border(px(RING * z)).border_color(c(th().ink)).rounded(px(3. * z));
             if let Some((_, ed)) = &field_editing {
-                r = r.border_color(c(BLUE)).bg(c(WHITE)).px(px(8. * z)).py(px((RING + 2.0) * z)).text_size(px(14. * z)).line_height(px(20. * z));
+                r = r.border_color(c(th().branch[0])).bg(c(th().surface)).px(px(8. * z)).py(px((RING + 2.0) * z)).text_size(px(14. * z)).line_height(px(20. * z));
                 text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(w * z), px(h * z))));
                 cell_editor = Some((r, ed.clone()));
             } else {
@@ -989,7 +993,7 @@ impl MindView {
             let n = app.doc.get(p.id);
             let color = match (p.level, p.color) {
                 (Level::Branch, Some(col)) => c(branch(Some(col))),
-                _ => c(INK),
+                _ => c(th().ink),
             };
             let is_sel = p.id == app.selected;
             let is_edit = editing.map(|(id, _)| id == p.id).unwrap_or(false);
@@ -1011,8 +1015,8 @@ impl MindView {
                 .font_weight(if p.strong { FontWeight::SEMIBOLD } else { level_weight(p.level) })
                 .text_color(color);
             match p.style {
-                Style::Boxed => node = node.bg(c(WHITE)).border(px(1.5 * z)).border_color(c(BOX_LINE)),
-                Style::Marker => node = node.bg(c(GROUND)).rounded(px(sh / 2.0)).border_color(c(branch(p.color))),
+                Style::Boxed => node = node.bg(c(th().surface)).border(px(1.5 * z)).border_color(c(th().box_line)),
+                Style::Marker => node = node.bg(c(th().ground)).rounded(px(sh / 2.0)).border_color(c(branch(p.color))),
                 Style::Plain => {}
             }
             match p.align {
@@ -1021,14 +1025,14 @@ impl MindView {
                 Align::Left => {}
             }
             if searching && app.is_search_hit(p.id) && !is_edit {
-                node = node.bg(c(HIT_BG));
+                node = node.bg(c(th().hit_bg));
             }
             let palette_previews = matches!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo));
             if is_edit {
-                node = node.border(px(RING * z)).border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
+                node = node.border(px(RING * z)).border_color(c(th().branch[0])).bg(c(th().surface)).text_color(c(th().ink));
                 text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(sw), px(sh))));
             } else if is_sel && table_cell.is_none() && (app.mode != Mode::Palette || palette_previews) {
-                node = node.border(px(RING * z)).border_color(c(INK));
+                node = node.border(px(RING * z)).border_color(c(th().ink));
             }
             if let Some(d) = drag {
                 if d.kind == DragKind::Node(p.id) {
@@ -1036,16 +1040,16 @@ impl MindView {
                 }
                 if let Some((t, pos)) = d.target {
                     if t == p.id {
-                        node = node.border(px(RING * z)).border_color(c(BLUE));
+                        node = node.border(px(RING * z)).border_color(c(th().branch[0]));
                         if pos == DropPos::Child {
-                            node = node.bg(rgba(0x2B5BA81F));
+                            node = node.bg({ let mut h = c(th().accent()); h.a = 0.14; h });
                         }
                     }
                 }
             }
             let editing_this = editing.filter(|(id, _)| *id == p.id).map(|(_, ed)| ed.clone());
             let text_el = if let Some(ed) = &editing_this {
-                div().w(px(p.text_w * z + 8.0 * z)).child(edit_text(ed, BLUE, BLUE))
+                div().w(px(p.text_w * z + 8.0 * z)).child(edit_text(ed, th().branch[0], th().branch[0]))
             } else {
                 div().w(px(p.text_w * z + 1.0)).child(n.text.clone())
             };
@@ -1062,7 +1066,7 @@ impl MindView {
                 inner = inner.flex_row_reverse();
             }
             if !n.note.is_empty() {
-                inner = inner.child(div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(MUTED)).font_weight(FontWeight::NORMAL).child("¶"));
+                inner = inner.child(div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(th().muted)).font_weight(FontWeight::NORMAL).child("¶"));
             }
             if n.folded && !n.children.is_empty() {
                 inner = inner.child(
@@ -1072,14 +1076,14 @@ impl MindView {
                         .h(px(16.0 * z))
                         .rounded(px(8.0 * z))
                         .border(px(1.5 * z))
-                        .border_color(c(NEUTRAL_LINE))
+                        .border_color(c(th().neutral()))
                         .flex()
                         .justify_center()
                         .items_center()
                         .text_size(px(11.0 * z))
                         .line_height(px(14.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(MUTED))
+                        .text_color(c(th().muted))
                         .child(format!("{}", n.children.len())),
                 );
             }
@@ -1097,13 +1101,13 @@ impl MindView {
                             let y = if pos == DropPos::Before { sy - 5.0 } else { sy + sh + 2.0 };
                             div().absolute().left(px(sx)).top(px(y)).w(px(sw)).h(px(3.))
                         };
-                        layer = layer.child(bar.bg(c(BLUE)).rounded(px(2.)));
+                        layer = layer.child(bar.bg(c(th().branch[0])).rounded(px(2.)));
                     }
                 }
             }
         }
         if let Some((r, ed)) = cell_editor {
-            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, BLUE, BLUE)), &ed, SANS, 14. * z, FontWeight::NORMAL, 20. * z, Align::Left, cx);
+            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, th().branch[0], th().branch[0])), &ed, SANS, 14. * z, FontWeight::NORMAL, 20. * z, Align::Left, cx);
             new_hit = Some(hit);
             layer = layer.child(r.child(el));
         }
@@ -1143,8 +1147,8 @@ impl MindView {
             let depth = app.doc.depth(id);
             let level = Level::of_depth(depth);
             let color = match (level, crate::layout::color_of(&app.doc, id)) {
-                (Level::Branch, Some(col)) => c(BRANCH[col as usize % 6]),
-                _ => c(INK),
+                (Level::Branch, Some(col)) => c(th().branch[col as usize % 6]),
+                _ => c(th().ink),
             };
             let chevron = if n.children.is_empty() { "" } else if n.folded { "▸" } else { "▾" };
             let is_sel = id == app.selected;
@@ -1170,24 +1174,24 @@ impl MindView {
                     }),
                 );
             if is_edit {
-                row = row.border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
+                row = row.border_color(c(th().branch[0])).bg(c(th().surface)).text_color(c(th().ink));
                 text_rect = Some(Bounds::new(point(px(left), px(32.0 - self.outline_scroll + i as f32 * row_h)), gpui::size(px(width), px(row_h))));
             } else if is_sel {
-                row = row.border_color(c(INK));
+                row = row.border_color(c(th().ink));
             }
             if app.is_search_hit(id) && !is_edit {
-                row = row.bg(c(HIT_BG));
+                row = row.bg(c(th().hit_bg));
             }
             let text: gpui::AnyElement = if is_edit {
                 let (_, ed) = editing.unwrap();
                 let size = if depth == 0 { 17.0 } else { 14.0 };
-                let (hit, el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(ed, BLUE, BLUE)), ed, SANS, size, level_weight(level), size * 1.4, Align::Left, cx);
+                let (hit, el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(ed, th().branch[0], th().branch[0])), ed, SANS, size, level_weight(level), size * 1.4, Align::Left, cx);
                 new_hit = Some(hit);
                 el.into_any_element()
             } else {
                 div().flex_1().min_w_0().truncate().child(n.text.clone()).into_any_element()
             };
-            let chev = div().w(px(14.)).text_size(px(11.)).text_color(c(MUTED)).child(chevron).on_mouse_down(
+            let chev = div().w(px(14.)).text_size(px(11.)).text_color(c(th().muted)).child(chevron).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     this.app.click(Some(id), 1, true);
@@ -1197,10 +1201,10 @@ impl MindView {
             );
             row = row.child(chev).child(text);
             if n.folded && !n.children.is_empty() {
-                row = row.child(div().font_family(MONO).text_size(px(11.)).text_color(c(MUTED)).child(format!("{}", n.children.len())));
+                row = row.child(div().font_family(MONO).text_size(px(11.)).text_color(c(th().muted)).child(format!("{}", n.children.len())));
             }
             if !n.note.is_empty() {
-                row = row.child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTED)).child("¶"));
+                row = row.child(div().font_family(MONO).text_size(px(12.)).text_color(c(th().muted)).child("¶"));
             }
             list = list.child(row);
         }
@@ -1226,11 +1230,11 @@ impl MindView {
                 .px(px(16.))
                 .flex()
                 .items_center()
-                .bg(c(ERR_BG))
+                .bg(c(th().err_bg))
                 .border_t_1()
-                .border_color(c(ERR_LINE))
+                .border_color(c(th().err_line))
                 .text_size(px(13.))
-                .text_color(c(ERR_TEXT))
+                .text_color(c(th().err_text))
                 .occlude()
         };
         let key = |k: &'static str, label: &str| {
@@ -1268,7 +1272,7 @@ impl MindView {
     }
 
     fn sheet_base(&self, bottom: f32) -> gpui::Div {
-        div().absolute().left_0().right_0().bottom(px(bottom)).bg(c(SHEET)).px(px(28.)).py(px(16.)).text_size(px(13.)).text_color(c(SHEET_TEXT)).occlude()
+        div().absolute().left_0().right_0().bottom(px(bottom)).bg(c(th().sheet)).px(px(28.)).py(px(16.)).text_size(px(13.)).text_color(c(th().sheet_text)).occlude()
     }
 
     fn render_sheet(&mut self, vw: f32, vh: f32, bottom: f32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -1289,7 +1293,7 @@ impl MindView {
             let mut grid = div().flex().gap(px(24.));
             for g in menu.groups {
                 let mut col = div().flex_1().flex().flex_col().gap(px(6.)).child(
-                    div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mb(px(2.)).child(g.name.to_uppercase()),
+                    div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().sheet_muted)).mb(px(2.)).child(g.name.to_uppercase()),
                 );
                 for it in g.items {
                     let k = it.key;
@@ -1314,7 +1318,7 @@ impl MindView {
             let mut sheet = self.sheet_base(bottom);
             if !menu.id.is_empty() {
                 sheet = sheet.child(
-                    div().flex().items_center().gap(px(10.)).mb(px(12.)).child(kc("Space")).child(kc(menu.id)).child(div().text_color(c(SHEET_MUTED)).child(menu.title.to_string())),
+                    div().flex().items_center().gap(px(10.)).mb(px(12.)).child(kc("Space")).child(kc(menu.id)).child(div().text_color(c(th().sheet_muted)).child(menu.title.to_string())),
                 );
             }
             return Some(sheet.child(grid).into_any_element());
@@ -1342,6 +1346,7 @@ impl MindView {
             PaletteKind::NewMap => "New map",
             PaletteKind::Fields => "Field",
             PaletteKind::Examples => "Example",
+            PaletteKind::Themes => "Theme",
         };
         let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
         let count = match pal.kind {
@@ -1357,7 +1362,7 @@ impl MindView {
         self.text_rect = Bounds::new(point(px(left + 16.0), px(vh - bottom - sheet_h)), gpui::size(px(width - 32.0), px(44.)));
 
         let input = self.app.palette.as_ref().unwrap().input.clone();
-        let (hit, input_el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(&input, SHEET_MARK, GROUND)), &input, MONO, 14., FontWeight::NORMAL, 20., Align::Left, cx);
+        let (hit, input_el) = caret_wrap(div().flex_1().min_w_0().child(edit_text(&input, th().sheet_mark, th().sheet_text)), &input, MONO, 14., FontWeight::NORMAL, 20., Align::Left, cx);
         self.text_hit = Some(hit);
         let app = &self.app;
         let pal = app.palette.as_ref().unwrap();
@@ -1366,11 +1371,11 @@ impl MindView {
             .bottom(px(bottom))
             .left(px(left))
             .w(px(width))
-            .bg(c(SHEET))
+            .bg(c(th().sheet))
             .rounded_t(px(6.))
             .overflow_hidden()
             .text_size(px(13.))
-            .text_color(c(SHEET_TEXT))
+            .text_color(c(th().sheet_text))
             .occlude()
             .child(
                 div()
@@ -1380,19 +1385,19 @@ impl MindView {
                     .px(px(16.))
                     .py(px(12.))
                     .border_b_1()
-                    .border_color(c(SHEET_LINE))
+                    .border_color(c(th().sheet_line))
                     .font_family(MONO)
                     .text_size(px(14.))
-                    .text_color(c(GROUND))
-                    .child(div().text_color(c(SHEET_MUTED)).child(prefix))
+                    .text_color(c(th().sheet_text))
+                    .child(div().text_color(c(th().sheet_muted)).child(prefix))
                     .child(input_el)
-                    .child(div().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(count)),
+                    .child(div().text_size(px(12.)).text_color(c(th().sheet_muted)).child(count)),
             );
 
         let start = if pal.sel >= max_rows { pal.sel + 1 - max_rows } else { 0 };
         let mut last_section = "";
-        let mark = HighlightStyle { color: Some(c(GROUND)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
-        let snip_mark = HighlightStyle { color: Some(c(SHEET_MARK)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        let mark = HighlightStyle { color: Some(c(th().sheet_text)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let snip_mark = HighlightStyle { color: Some(c(th().sheet_mark)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let mut body = div().flex().flex_col().pb(px(8.));
         if pal.rows.is_empty() && !pal.input.text.trim().is_empty() {
             let what = match pal.kind {
@@ -1403,7 +1408,7 @@ impl MindView {
                 PaletteKind::Examples if app.examples.is_none() => "This build has no examples folder next to it.",
                 _ => "No node matches.",
             };
-            body = body.child(div().px(px(16.)).py(px(10.)).text_color(c(SHEET_MUTED)).child(what));
+            body = body.child(div().px(px(16.)).py(px(10.)).text_color(c(th().sheet_muted)).child(what));
         }
         for (i, row) in pal.rows.iter().enumerate().skip(start).take(max_rows) {
             let section = match (row, pal.kind) {
@@ -1417,9 +1422,15 @@ impl MindView {
                 (Row::Path(..), _) => "Recent maps",
                 (Row::Field(..), _) => "Fields of this node",
                 (Row::Example(..), _) => "Examples (opened as a copy you can edit)",
+                (Row::Theme(i, _), _) if *i == crate::theme::AUTO => "Follow the system",
+                (Row::Theme(i, _), _) => match crate::theme::THEMES[*i].kind {
+                    crate::theme::Kind::Light => "Light",
+                    crate::theme::Kind::Dark => "Dark",
+                    crate::theme::Kind::Care => "Eye comfort and accessibility",
+                },
             };
             if section != last_section {
-                body = body.child(div().px(px(16.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).child(section.to_uppercase()));
+                body = body.child(div().px(px(16.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().sheet_muted)).child(section.to_uppercase()));
                 last_section = section;
             }
             let selected = i == pal.sel;
@@ -1431,34 +1442,55 @@ impl MindView {
                 }),
             );
             if selected {
-                r = r.bg(c(SHEET_ROW)).text_color(c(GROUND)).border_l(px(3.)).border_color(c(GROUND)).pl(px(13.));
+                r = r.bg(c(th().sheet_row)).text_color(c(th().sheet_text)).border_l(px(3.)).border_color(c(th().sheet_text)).pl(px(13.));
             }
             r = match row {
-                Row::Ex(_, label) => r.child(div().font_family(MONO).child(label.clone())).child(div().ml_auto().font_family(MONO).text_size(px(12.)).text_color(c(SHEET_MUTED)).child("Enter")),
+                Row::Ex(_, label) => r.child(div().font_family(MONO).child(label.clone())).child(div().ml_auto().font_family(MONO).text_size(px(12.)).text_color(c(th().sheet_muted)).child("Enter")),
                 Row::Command(ci, marks) => {
                     let cmd = &keys::COMMANDS[*ci];
                     r.child(div().flex_none().child(styled(cmd.name, marks, mark)))
-                        .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(cmd.detail))
-                        .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(c(SHEET_MUTED)).child(cmd.keys))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(cmd.detail))
+                        .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(c(th().sheet_muted)).child(cmd.keys))
                 }
                 Row::Field(name, marks, value) => r
                     .child(div().flex_none().w(px(160.)).child(styled(name, marks, mark)))
-                    .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(if value.is_empty() { "empty".to_string() } else { value.clone() })),
+                    .child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(if value.is_empty() { "empty".to_string() } else { value.clone() })),
+                Row::Theme(i, marks) => {
+                    let (name, swatch_src, note): (String, Option<&crate::theme::Theme>, &str) = if *i == crate::theme::AUTO {
+                        ("Auto (follow system)".into(), None, "mind Light by day, mind Dark when macOS is dark")
+                    } else {
+                        let t = &crate::theme::THEMES[*i];
+                        let note = match t.slug {
+                            "paper" => "Warm sepia, lower blue light, for long reading",
+                            "night-shift" => "Dark with very little blue, for evenings",
+                            "high-contrast" | "high-contrast-dark" => "Maximum contrast, for low vision",
+                            _ => "",
+                        };
+                        (t.name.into(), Some(t), note)
+                    };
+                    let mut sw = div().flex().flex_none().gap(px(3.));
+                    if let Some(t) = swatch_src {
+                        for col in [t.ground, t.ink, t.branch[0], t.branch[1], t.branch[2], t.branch[3]] {
+                            sw = sw.child(div().w(px(14.)).h(px(14.)).rounded(px(3.)).bg(c(col)).border_1().border_color(c(th().sheet_line)));
+                        }
+                    }
+                    r.child(sw).child(div().flex_none().w(px(190.)).child(styled(&name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(note))
+                }
                 Row::Example(p, marks, title, kind) => {
                     let file = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                     r.child(div().flex_none().max_w(px(300.)).truncate().child(styled(title, marks, mark)))
-                        .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(format!("{kind} · {file}")))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(format!("{kind} · {file}")))
                 }
                 Row::Template(ti, marks) => {
                     let t = &TEMPLATES[*ti];
-                    r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(t.detail))
+                    r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(t.detail))
                 }
                 Row::Node(h) => self.palette_node_row(r, h, pal.kind, mark, snip_mark),
                 Row::Path(p, marks) => {
                     let s = display_path(p);
                     let current = app.path.as_ref() == Some(p);
                     r.child(div().flex_1().min_w_0().truncate().child(styled(&s, marks, mark)))
-                        .child(div().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(if current { "open now" } else { "" }))
+                        .child(div().text_size(px(12.)).text_color(c(th().sheet_muted)).child(if current { "open now" } else { "" }))
                 }
             };
             body = body.child(r);
@@ -1484,11 +1516,11 @@ impl MindView {
             .items_center()
             .gap(px(12.))
             .child(div().flex_none().max_w(px(380.)).truncate().child(styled(&title, &h.title_marks, mark)))
-            .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(meta));
+            .child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(meta));
         let mut col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(main);
         if let Some((snip, ranges)) = &h.snippet {
             let marks: Vec<usize> = ranges.iter().flat_map(|(a, b)| *a..*b).collect();
-            col = col.child(div().truncate().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(styled(snip, &marks, snip_mark)));
+            col = col.child(div().truncate().text_size(px(12.)).text_color(c(th().sheet_muted)).child(styled(snip, &marks, snip_mark)));
         }
         r.child(col)
     }
@@ -1497,10 +1529,10 @@ impl MindView {
         let entries: Vec<(String, &str)> = keys::NORMAL.iter().filter(|(_, d, _)| !d.is_empty()).map(|(k, d, _)| (key_label(k), *d)).collect();
         let per = entries.len().div_ceil(3);
         let mut cols = div().flex().gap(px(28.));
-        let line = |k: String, d: &str| div().flex().gap(px(10.)).child(div().w(px(100.)).flex_none().font_family(MONO).text_size(px(12.)).text_color(c(GROUND)).child(k)).child(d.to_string());
+        let line = |k: String, d: &str| div().flex().gap(px(10.)).child(div().w(px(100.)).flex_none().font_family(MONO).text_size(px(12.)).text_color(c(th().sheet_text)).child(k)).child(d.to_string());
         for (ci, chunk) in entries.chunks(per).enumerate() {
             let mut col = div().flex_1().flex().flex_col().gap(px(3.)).child(
-                div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mb(px(4.)).child(if ci == 0 { "NORMAL MODE" } else { " " }),
+                div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().sheet_muted)).mb(px(4.)).child(if ci == 0 { "NORMAL MODE" } else { " " }),
             );
             for (k, d) in chunk {
                 col = col.child(line(k.clone(), d));
@@ -1510,7 +1542,7 @@ impl MindView {
         let insert = [("Enter", "Done, add sibling"), ("Tab", "Done, add child"), ("Esc", "Done"), ("Alt+Bksp", "Delete word"), ("Home End", "Line start / end")];
         let mouse = [("Click", "Select"), ("Double-click", "Rename"), ("Drag node", "Move it (edge: before/after)"), ("Drag space", "Pan"), ("Cmd+scroll", "Zoom")];
         let palette = [(":", "Commands and nodes"), ("/", "Find node by name"), ("Space /", "Search titles and notes"), ("Enter", "Run"), (":w :q :e", "Save, close, open")];
-        let header = |t: &str, top: f32| div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mt(px(top)).mb(px(4.)).child(t.to_string());
+        let header = |t: &str, top: f32| div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().sheet_muted)).mt(px(top)).mb(px(4.)).child(t.to_string());
         let mut extra = div().flex_1().flex().flex_col().gap(px(3.)).child(header("INSERT MODE", 0.));
         for (k, d) in insert {
             extra = extra.child(line(k.into(), d));
@@ -1550,9 +1582,9 @@ impl MindView {
             .w(px(400.))
             .max_h(px(260.))
             .overflow_hidden()
-            .bg(c(WHITE))
+            .bg(c(th().surface))
             .border_1()
-            .border_color(c(LINE))
+            .border_color(c(th().line))
             .rounded(px(4.))
             .px(px(12.))
             .py(px(10.))
@@ -1562,16 +1594,16 @@ impl MindView {
             .text_size(px(13.))
             .line_height(px(19.))
             .occlude()
-            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTED)).child(label));
+            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().muted)).child(label));
         if let Some((_, ed)) = editing {
-            panel = panel.border_2().border_color(c(BLUE));
-            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, BLUE, BLUE)), &ed, SANS, 13., FontWeight::NORMAL, 19., Align::Left, cx);
+            panel = panel.border_2().border_color(c(th().branch[0]));
+            let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, th().branch[0], th().branch[0])), &ed, SANS, 13., FontWeight::NORMAL, 19., Align::Left, cx);
             self.text_hit = Some(hit);
             panel = panel.child(el);
             let vh = self.viewport.1;
             self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(400.), px(120.)));
         } else {
-            panel = panel.cursor_pointer().child(div().text_color(c(INK)).child(n.note.clone())).on_mouse_down(
+            panel = panel.cursor_pointer().child(div().text_color(c(th().ink)).child(n.note.clone())).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.app.apply(keys::Action::EditNote);
@@ -1585,17 +1617,18 @@ impl MindView {
     fn render_status(&self, vw: f32) -> impl IntoElement {
         let app = &self.app;
         let (mode, color) = match app.mode {
-            Mode::Normal => ("NORMAL", INK),
-            Mode::Insert => ("INSERT", BLUE),
+            Mode::Normal => ("NORMAL", th().ink),
+            Mode::Insert => ("INSERT", th().branch[0]),
             Mode::Palette => match app.palette.as_ref().map(|p| p.kind) {
-                Some(PaletteKind::FindNode) => ("FIND", TEAL),
-                Some(PaletteKind::FullText) => ("SEARCH", TEAL),
-                Some(PaletteKind::MoveTo) => ("MOVE", ORANGE),
-                Some(PaletteKind::LinkTo) => ("LINK", ORANGE),
-                Some(PaletteKind::NewMap) => ("NEW", PURPLE),
-                Some(PaletteKind::Fields) => ("FIELD", TEAL),
-                Some(PaletteKind::Examples) => ("OPEN", PURPLE),
-                _ => ("COMMAND", PURPLE),
+                Some(PaletteKind::FindNode) => ("FIND", th().branch[2]),
+                Some(PaletteKind::FullText) => ("SEARCH", th().branch[2]),
+                Some(PaletteKind::MoveTo) => ("MOVE", th().branch[1]),
+                Some(PaletteKind::LinkTo) => ("LINK", th().branch[1]),
+                Some(PaletteKind::NewMap) => ("NEW", th().branch[3]),
+                Some(PaletteKind::Fields) => ("FIELD", th().branch[2]),
+                Some(PaletteKind::Examples) => ("OPEN", th().branch[3]),
+                Some(PaletteKind::Themes) => ("THEME", th().branch[3]),
+                _ => ("COMMAND", th().branch[3]),
             },
         };
         let pending = app.resolver.pending_display();
@@ -1628,7 +1661,7 @@ impl MindView {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(c(if *tone == Tone::Error { ERR_TEXT } else { INK }))
+                .text_color(c(if *tone == Tone::Error { th().err_text } else { th().ink }))
                 .font_weight(if *tone == Tone::Error { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .child(m.clone())
                 .into_any_element(),
@@ -1641,7 +1674,7 @@ impl MindView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(StyledText::new(SharedString::from(format!("{head}{last}"))).with_highlights([(head.len()..head.len() + last.len(), HighlightStyle { color: Some(c(INK)), ..Default::default() })]))
+                    .child(StyledText::new(SharedString::from(format!("{head}{last}"))).with_highlights([(head.len()..head.len() + last.len(), HighlightStyle { color: Some(c(th().ink)), ..Default::default() })]))
                     .into_any_element()
             }
         };
@@ -1653,22 +1686,22 @@ impl MindView {
             .h(px(STATUS_H))
             .flex()
             .items_center()
-            .bg(c(STATUS_BG))
+            .bg(c(th().status_bg))
             .border_t_1()
-            .border_color(c(LINE))
+            .border_color(c(th().line))
             .text_size(px(12.))
-            .text_color(c(MUTED))
+            .text_color(c(th().muted))
             .occlude()
-            .child(div().h_full().flex().items_center().px(px(12.)).bg(c(color)).text_color(c(GROUND)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).child(mode));
+            .child(div().h_full().flex().items_center().px(px(12.)).bg(c(color)).text_color(c(th().ground)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).child(mode));
         if !pending.is_empty() {
-            bar = bar.child(div().px(px(10.)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(pending));
+            bar = bar.child(div().px(px(10.)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).text_color(c(th().ink)).child(pending));
         }
         let zoom = if (app.zoom - 1.0).abs() > 0.01 { format!("{:.0}%", app.zoom * 100.0) } else { String::new() };
         bar.child(middle)
             .child(div().flex_none().px(px(12.)).font_family(MONO).child(if vw >= 1000.0 || app.mode != Mode::Normal { hint } else { String::new() }))
             .child(div().flex_none().px(px(8.)).font_family(MONO).child(zoom))
-            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(LINE)).child(app.doc.layout.name()))
-            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(LINE)).text_color(c(INK)).child(app.title()))
+            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(th().line)).child(app.doc.layout.name()))
+            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(th().line)).text_color(c(th().ink)).child(app.title()))
             .child(div().flex_none().pr(px(12.)).child(state))
     }
 }

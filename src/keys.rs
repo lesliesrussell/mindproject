@@ -47,6 +47,8 @@ pub enum Action {
     ToggleOutline,
     SetLayout(crate::doc::LayoutKind),
     SetColor(Option<u8>),
+    /// "auto" or a theme name/slug.
+    SetTheme(String),
     /// Add a field name to the document's columns and edit it on the selection.
     AddField(String),
     /// Remove a column (values stay on the nodes).
@@ -70,6 +72,7 @@ pub enum PaletteKind {
     LinkTo,
     Fields,
     Examples,
+    Themes,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -245,6 +248,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "o", label: "Outline view", target: act!(Action::ToggleOutline) },
                 Item { key: "l", label: "Map type…", target: Target::Sub(&LAYOUT_MENU) },
                 Item { key: "/", label: "Search all text", target: act!(Action::OpenPalette(PaletteKind::FullText)) },
+                Item { key: "T", label: "Theme…", target: act!(Action::OpenPalette(PaletteKind::Themes)) },
             ],
         },
         Group {
@@ -477,6 +481,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "fields", detail: "Edit the selected node's fields (status, owner, due…)", keys: "Space v", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
+    Command { name: "theme", detail: "Pick a color theme: light, dark, eye comfort, or follow the system", keys: "Space T", action: || Action::OpenPalette(PaletteKind::Themes) },
     Command { name: "zoom fit", detail: "Fit the whole map in the window", keys: "=", action: || Action::ZoomFit },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
     Command { name: "keys", detail: "Show every key binding", keys: "?", action: || Action::Help },
@@ -501,6 +506,8 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("win" | "window", false) => Action::NewWindow(Some(arg.to_string())),
         ("qa" | "qall", true) => Action::QuitApp,
         ("column" | "col" | "field", false) => Action::AddField(arg.to_string()),
+        ("theme" | "colorscheme" | "colo", false) => Action::SetTheme(arg.to_string()),
+        ("theme" | "colorscheme" | "colo", true) => Action::OpenPalette(PaletteKind::Themes),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),
         ("new" | "enew", true) => Action::NewMap { force: false },
         ("new!" | "enew!", true) => Action::NewMap { force: true },

@@ -40,13 +40,13 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" font-family="{SANS}">"#
     );
     let _ = write!(out, r#"<title>{}</title>"#, esc(&doc.get(doc.root).text));
-    let _ = write!(out, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(GROUND));
+    let _ = write!(out, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(th().ground));
 
     for f in &lay.frames {
         let (fill, stroke, r) = match f.kind {
-            FrameKind::Column => (hex(COLUMN_BG), "none".to_string(), 6.0),
-            FrameKind::Card => (hex(WHITE), hex(BOX_LINE), 4.0),
-            FrameKind::Rule => (hex(LINE), "none".to_string(), 0.0),
+            FrameKind::Column => (hex(th().column_bg), "none".to_string(), 6.0),
+            FrameKind::Card => (hex(th().surface), hex(th().box_line), 4.0),
+            FrameKind::Rule => (hex(th().line), "none".to_string(), 0.0),
         };
         let _ = write!(
             out,
@@ -87,12 +87,12 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
                     p(c1.0, c1.1),
                     p(c2.0, c2.1),
                     p(b.0, b.1),
-                    hex(NEUTRAL_LINE),
+                    hex(th().neutral()),
                     e.width
                 );
                 let tri = arrow_head(c2, b);
                 let pts: Vec<String> = tri.iter().map(|(x, y)| p(*x, *y).replace(' ', ",")).collect();
-                let _ = write!(out, r#"<polygon points="{}" fill="{}"/>"#, pts.join(" "), hex(NEUTRAL_LINE));
+                let _ = write!(out, r#"<polygon points="{}" fill="{}"/>"#, pts.join(" "), hex(th().neutral()));
             }
         }
     }
@@ -100,7 +100,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
     for t in &lay.texts {
         let fs = t.level.font_size();
         let lh = t.level.line_height();
-        let color = hex(if t.muted { MUTED } else { INK });
+        let color = hex(if t.muted { th().muted } else { th().ink });
         let w = if t.strong { 600 } else { weight(t.level) };
         let mut i = 0;
         for para in t.text.split('\n') {
@@ -117,13 +117,13 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         let node = doc.get(n.id);
         let (nx, ny) = (n.x + ox, n.y + oy);
         let text_color = match (n.level, n.color) {
-            (Level::Heading, _) => hex(INK),
+            (Level::Heading, _) => hex(th().ink),
             (Level::Branch, Some(_)) => hex(branch(n.color)),
-            _ => hex(INK),
+            _ => hex(th().ink),
         };
         match n.style {
             Style::Boxed => {
-                let _ = write!(out, r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="4" fill="{}" stroke="{}"/>"#, nx + 1.0, ny + 1.0, n.w - 2.0, n.h - 2.0, hex(WHITE), hex(BOX_LINE));
+                let _ = write!(out, r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="4" fill="{}" stroke="{}"/>"#, nx + 1.0, ny + 1.0, n.w - 2.0, n.h - 2.0, hex(th().surface), hex(th().box_line));
             }
             Style::Marker => {
                 let _ = write!(
@@ -134,7 +134,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
                     n.w - 2.0,
                     n.h - 2.0,
                     (n.h - 2.0) / 2.0,
-                    hex(GROUND),
+                    hex(th().ground),
                     hex(branch(n.color))
                 );
             }
@@ -163,17 +163,17 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         let mut ex = if n.badge_before { nx + RING + n.pad_x } else { inner_r + 4.0 };
         let cy = ny + n.h / 2.0;
         if !node.note.is_empty() {
-            let _ = write!(out, r#"<text x="{:.1}" y="{:.1}" font-family="{MONO}" font-size="12" fill="{}">¶</text>"#, ex, cy + 4.0, hex(MUTED));
+            let _ = write!(out, r#"<text x="{:.1}" y="{:.1}" font-family="{MONO}" font-size="12" fill="{}">¶</text>"#, ex, cy + 4.0, hex(th().muted));
             ex += NOTE_W;
         }
         if folded {
-            let _ = write!(out, r#"<rect x="{:.1}" y="{:.1}" width="24" height="16" rx="8" fill="none" stroke="{}" stroke-width="1.5"/>"#, ex, cy - 8.0, hex(NEUTRAL_LINE));
+            let _ = write!(out, r#"<rect x="{:.1}" y="{:.1}" width="24" height="16" rx="8" fill="none" stroke="{}" stroke-width="1.5"/>"#, ex, cy - 8.0, hex(th().neutral()));
             let _ = write!(
                 out,
                 r#"<text x="{:.1}" y="{:.1}" font-size="11" font-weight="600" fill="{}" text-anchor="middle">{}</text>"#,
                 ex + 12.0,
                 cy + 4.0,
-                hex(MUTED),
+                hex(th().muted),
                 node.children.len()
             );
         }

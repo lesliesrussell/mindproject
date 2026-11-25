@@ -100,6 +100,31 @@ edits the cell, `Enter` saves and moves down, `Tab` saves and moves right — li
 Links are drawn as dashed arrows; in mind maps they route around the outside of the tree.
 `Space L` on the same pair removes the link.
 
+## Themes
+
+`Space T` (or `:theme`, or vim's `:colorscheme nord`) opens the theme list. Moving through it
+previews each theme live; `Enter` keeps it, `Esc` goes back. The choice applies to every window,
+is saved in `settings.json` in the settings folder, and is used for PNG, SVG and PDF exports.
+
+![Themes](docs/screenshots/themes.png)
+
+| Group | Themes |
+|---|---|
+| Follow the system | Auto (default): mind Light, or mind Dark when macOS is in dark mode |
+| Light | mind Light, GitHub Light, Solarized Light, Gruvbox Light, Catppuccin Latte, One Light, Rosé Pine Dawn |
+| Dark | mind Dark, GitHub Dark, Solarized Dark, Gruvbox Dark, Catppuccin Mocha, One Dark, Rosé Pine, Dracula, Nord, Tokyo Night, Monokai |
+| Eye comfort and accessibility | Paper (warm sepia, for long reading), Night Shift (dark with very little blue, for evenings), High Contrast, High Contrast Dark (for low vision) |
+
+Palettes come from their projects (Solarized by Ethan Schoonover; Gruvbox; Catppuccin; GitHub
+Primer; Atom's One themes; Rosé Pine; Dracula; Nord; Tokyo Night; Monokai). Every text color is
+held to WCAG AA contrast (4.5:1) against what it sits on; where an original accent fell short
+(Solarized's accents on its light background, for example) it was darkened or lightened just
+enough to pass, keeping its hue. `cargo test` checks all of them.
+
+Paper and Night Shift cut glare and blue light for long sessions and late hours. They are about
+comfort; the evidence that screen blue light itself harms eyes is weak, so they make no medical
+claim.
+
 ## Keys
 
 Press `?` in the app for the full list. The essentials:
@@ -138,7 +163,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
-`o` outline view · `l` map type… · `/` search all text · `w` save · `e` export… · `n` new map… ·
+`o` outline view · `l` map type… · `/` search all text · `T` theme… · `w` save · `e` export… · `n` new map… ·
 `N` new window · `p` open recent… · `x` open example… · `P` print… · `?` all keys.
 
 ## Mouse
@@ -223,15 +248,15 @@ macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 | `src/search.rs` | Fuzzy matcher and full-text search with snippets |
 | `src/app.rs` | App state machine: modes, undo, palette, templates, mouse operations, files, autosave, conflicts, recovery |
 | `src/export.rs` | SVG from the layout; PNG and PDF from the SVG |
-| `src/theme.rs` | Colors and bundled fonts, shared by the window and the exporters |
+| `src/theme.rs` | The 22 themes, current theme, bundled fonts; shared by the window and the exporters |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 71 tests: the format, every layout (no overlapping nodes in any type, folded
+`cargo test` runs 75 tests: the format, every layout (no overlapping nodes in any type, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
-(building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
+(contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,
 corrupt files, recovery on quit).
 

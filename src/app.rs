@@ -37,6 +37,8 @@ pub enum Row {
     Template(usize, Vec<usize>),
     /// A field of the palette's node: name, marks, current value.
     Field(String, Vec<usize>, String),
+    /// A theme (index, or theme::AUTO) and marks on its name.
+    Theme(usize, Vec<usize>),
     /// A bundled example: file, marks on its title, title, map type name.
     Example(PathBuf, Vec<usize>, String, &'static str),
 }
@@ -47,6 +49,8 @@ pub struct Palette {
     pub rows: Vec<Row>,
     pub sel: usize,
     origin: NodeId,
+    /// Theme choice when the palette opened, restored on Esc after previews.
+    origin_theme: usize,
     folds: Vec<(NodeId, bool)>,
 }
 
@@ -100,6 +104,8 @@ pub struct App {
     pub quit: bool,
     /// Quit the whole app (every window saves first).
     pub quit_app: bool,
+    /// The theme changed: every window must redraw.
+    pub theme_changed: bool,
     /// Ask the view to open another window, optionally with a file.
     pub new_window: Option<Option<PathBuf>>,
     pub visual_job: Option<VisualJob>,
@@ -263,6 +269,24 @@ pub fn list_examples(dir: &Path) -> Vec<(PathBuf, String, LayoutKind)> {
     out
 }
 
+/// App-wide settings (settings.json in the config folder). Today: the theme.
+pub fn load_settings(dir: Option<&Path>) {
+    let Some(dir) = dir else { return };
+    let Ok(s) = std::fs::read_to_string(dir.join("settings.json")) else { return };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else { return };
+    if let Some(t) = v.get("theme").and_then(|t| t.as_str()).and_then(crate::theme::parse_choice) {
+        crate::theme::set_choice(t);
+    }
+}
+
+pub fn save_settings(dir: Option<&Path>) {
+    let Some(dir) = dir else { return };
+    let path = dir.join("settings.json");
+    let mut v = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    v["theme"] = serde_json::Value::String(crate::theme::choice_slug().to_string());
+    let _ = doc::write_atomic(&path, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes());
+}
+
 pub fn default_config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MIND_CONFIG_DIR") {
         return Some(PathBuf::from(d));
@@ -318,6 +342,7 @@ impl App {
             recent: vec![],
             quit: false,
             quit_app: false,
+            theme_changed: false,
             new_window: None,
             visual_job: None,
             config_dir,
@@ -896,6 +921,10 @@ impl App {
                 self.outline = !self.outline;
                 self.follow = true;
             }
+            Action::SetTheme(name) => match crate::theme::parse_choice(&name) {
+                Some(i) => self.set_theme(i),
+                None => self.error(format!("No theme called \"{}\". :theme lists them.", name.trim())),
+            },
             Action::AddField(name) => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -1339,7 +1368,15 @@ impl App {
         if self.mode == Mode::Insert {
             self.commit_edit();
         }
-        self.palette = Some(Palette { kind, input: TextEdit::new(&prefill, true, false), rows: vec![], sel: 0, origin: self.selected, folds });
+        self.palette = Some(Palette {
+            kind,
+            input: TextEdit::new(&prefill, true, false),
+            rows: vec![],
+            sel: 0,
+            origin: self.selected,
+            origin_theme: crate::theme::choice(),
+            folds,
+        });
         self.mode = Mode::Palette;
         self.resolver.reset();
         self.refresh_palette();
@@ -1393,6 +1430,28 @@ impl App {
                 }
                 if !q.trim().is_empty() && !exact {
                     rows.push(Row::Ex(Action::AddField(q.trim().to_string()), format!("Add field \"{}\"", q.trim())));
+                }
+            }
+            PaletteKind::Themes => {
+                use crate::theme::{Kind, AUTO, THEMES};
+                if let Some(f) = search::fuzzy(&q, "Auto (follow system)") {
+                    rows.push(Row::Theme(AUTO, f.indices));
+                }
+                for kind in [Kind::Light, Kind::Dark, Kind::Care] {
+                    for (i, t) in THEMES.iter().enumerate().filter(|(_, t)| t.kind == kind) {
+                        if let Some(f) = search::fuzzy(&q, t.name) {
+                            rows.push(Row::Theme(i, f.indices));
+                        }
+                    }
+                }
+                // Start on the theme in use, so arrows move from there.
+                let current = pal.origin_theme;
+                if q.is_empty() {
+                    if let Some(i) = rows.iter().position(|r| matches!(r, Row::Theme(t, _) if *t == current)) {
+                        pal.rows = rows;
+                        pal.sel = i;
+                        return;
+                    }
                 }
             }
             PaletteKind::Examples => {
@@ -1453,6 +1512,13 @@ impl App {
 
     fn preview_palette(&mut self) {
         let Some(pal) = &self.palette else { return };
+        if pal.kind == PaletteKind::Themes {
+            if let Some(Row::Theme(i, _)) = pal.rows.get(pal.sel) {
+                crate::theme::set_choice(*i);
+                self.theme_changed = true;
+            }
+            return;
+        }
         if !matches!(pal.kind, PaletteKind::FindNode | PaletteKind::FullText) {
             return;
         }
@@ -1465,6 +1531,10 @@ impl App {
 
     fn close_palette(&mut self, restore: bool) {
         if let Some(pal) = self.palette.take() {
+            if restore && pal.kind == PaletteKind::Themes {
+                crate::theme::set_choice(pal.origin_theme);
+                self.theme_changed = true;
+            }
             if restore {
                 for (id, f) in pal.folds {
                     if self.doc.contains(id) {
@@ -1569,6 +1639,10 @@ impl App {
                 self.checkpoint();
                 self.begin_field_edit(origin, &name, false);
             }
+            Some(Row::Theme(i, _)) => {
+                self.close_palette(false);
+                self.set_theme(i);
+            }
             Some(Row::Example(p, ..)) => {
                 self.close_palette(false);
                 self.open_example(&p);
@@ -1661,6 +1735,15 @@ impl App {
             (Some(f), Some((_, ed))) => Some((f, ed)),
             _ => None,
         }
+    }
+
+    /// Use theme `i` (or theme::AUTO) in every window, and remember it.
+    pub fn set_theme(&mut self, i: usize) {
+        crate::theme::set_choice(i);
+        self.theme_changed = true;
+        save_settings(self.config_dir.as_deref());
+        let name = if i == crate::theme::AUTO { "Auto (follows the system)" } else { crate::theme::THEMES[i].name };
+        self.info(format!("Theme: {name}"));
     }
 
     /// The node the open palette acts on (for Move to and Link to).
@@ -2210,6 +2293,36 @@ mod tests {
         assert_eq!(a.doc.get(a.doc.root).text, "Mine");
         assert_eq!(Doc::load(&src.join("board.mind")).unwrap().get(NodeId(0)).text, "Example board");
         std::fs::remove_dir_all(src).ok();
+    }
+
+    #[test]
+    fn theme_palette_previews_and_persists() {
+        use crate::theme::{self, AUTO};
+        let _g = theme::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmpdir();
+        theme::set_choice(AUTO);
+        let mut a = App::new(Some(dir.clone()));
+        k(&mut a, "escape space T");
+        assert_eq!(a.palette.as_ref().unwrap().kind, PaletteKind::Themes);
+        k(&mut a, "down");
+        assert_ne!(theme::choice(), AUTO, "moving previews");
+        k(&mut a, "escape");
+        assert_eq!(theme::choice(), AUTO, "Esc restores");
+        k(&mut a, ":");
+        typ(&mut a, "colo dracula");
+        k(&mut a, "enter");
+        assert_eq!(theme::choice_slug(), "dracula");
+        let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(saved.contains("\"theme\": \"dracula\""));
+        theme::set_choice(AUTO);
+        load_settings(Some(&dir));
+        assert_eq!(theme::choice_slug(), "dracula");
+        k(&mut a, ":");
+        typ(&mut a, "theme nope");
+        k(&mut a, "enter");
+        assert!(matches!(a.message, Some((_, Tone::Error, _))));
+        theme::set_choice(AUTO);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -92,6 +92,7 @@ fn main() {
         }
     });
 
+    app::load_settings(app::default_config_dir().as_deref());
     app.run(move |cx| {
         view::load_fonts(cx);
 
