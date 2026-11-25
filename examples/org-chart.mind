@@ -1,0 +1,72 @@
+{
+  "format": "mindproject/1",
+  "layout": "org-chart",
+  "root": {
+    "id": "fa39f278",
+    "text": "Product",
+    "children": [
+      {
+        "id": "5b00dad1",
+        "text": "Design",
+        "children": [
+          {
+            "id": "06942b9e",
+            "text": "UX research"
+          },
+          {
+            "id": "0a329bf8",
+            "text": "Visual design"
+          }
+        ]
+      },
+      {
+        "id": "3e2cead1",
+        "text": "Engineering",
+        "children": [
+          {
+            "id": "376349b5",
+            "text": "Desktop app",
+            "children": [
+              {
+                "id": "b42dd436",
+                "text": "Rendering"
+              },
+              {
+                "id": "654b86a9",
+                "text": "Input and keymap"
+              }
+            ]
+          },
+          {
+            "id": "c534a25d",
+            "text": "File format and sync",
+            "children": [
+              {
+                "id": "cc3b7cfe",
+                "text": "Storage"
+              },
+              {
+                "id": "8b1192ea",
+                "text": "Export"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "4296a5e2",
+        "text": "Quality",
+        "children": [
+          {
+            "id": "a947925f",
+            "text": "Test plans"
+          },
+          {
+            "id": "f0e2d820",
+            "text": "Release checks"
+          }
+        ]
+      }
+    ]
+  }
+}

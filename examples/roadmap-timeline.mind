@@ -1,0 +1,78 @@
+{
+  "format": "mindproject/1",
+  "layout": "timeline",
+  "root": {
+    "id": "e2244477",
+    "text": "mind roadmap",
+    "children": [
+      {
+        "id": "01296df7",
+        "text": "Design",
+        "children": [
+          {
+            "id": "9ec0608b",
+            "text": "Three directions on a canvas"
+          },
+          {
+            "id": "979653ed",
+            "text": "Merged: radial map, modal keys, Space leader, : palette"
+          }
+        ]
+      },
+      {
+        "id": "a04cb238",
+        "text": "v0.1",
+        "children": [
+          {
+            "id": "703e3b04",
+            "text": "Keyboard-only editing"
+          },
+          {
+            "id": "5d52bccf",
+            "text": "Fuzzy and full-text search"
+          },
+          {
+            "id": "0213628f",
+            "text": ".mind JSON with autosave"
+          }
+        ]
+      },
+      {
+        "id": "38615037",
+        "text": "v0.2",
+        "children": [
+          {
+            "id": "b401ebfe",
+            "text": "Mouse: click, drag, zoom"
+          },
+          {
+            "id": "3f46f5ef",
+            "text": "IME and dead keys"
+          },
+          {
+            "id": "ece5a89b",
+            "text": "PNG, SVG, PDF, print"
+          },
+          {
+            "id": "1bf61753",
+            "text": "Seven diagram types"
+          }
+        ]
+      },
+      {
+        "id": "59165d36",
+        "text": "Next",
+        "children": [
+          {
+            "id": "8b4bea8e",
+            "text": "Images in nodes"
+          },
+          {
+            "id": "dd2735ab",
+            "text": "Themes"
+          }
+        ]
+      }
+    ]
+  }
+}

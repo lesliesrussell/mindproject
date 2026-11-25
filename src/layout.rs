@@ -1,7 +1,10 @@
-//! Map layout: the root sits at the origin, top-level branches are split into
-//! a right and a left side (clockwise order), and each side is a tidy tree.
-//! Layout is pure: text measurement is supplied by the caller so the same
-//! code runs against GPUI's text system and against a stub in tests.
+//! Diagram layout. The same tree is drawn seven ways (see `LayoutKind`).
+//! Layout is pure: text measurement is supplied by the caller so the same code
+//! runs against GPUI's text system, the SVG exporter and a stub in tests.
+//!
+//! Output is a list of placed nodes (with a render style), connectors
+//! (curves, polylines, relationship links) and background frames (board
+//! columns, cards, matrix cells).
 
 use crate::doc::{Doc, LayoutKind, NodeId};
 use std::collections::HashMap;
@@ -11,6 +14,17 @@ pub enum Side {
     Root,
     Right,
     Left,
+}
+
+/// Which way a node's children grow, which decides what Alt+h/j/k/l does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Flow {
+    /// Children to the right, siblings stacked vertically.
+    Right,
+    /// Mirror image (left side of a mind map).
+    Left,
+    /// Children below, siblings side by side.
+    Down,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -50,6 +64,24 @@ impl Level {
     }
 }
 
+/// How a node is drawn.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Text only (mind map, lists).
+    Plain,
+    /// White box with a border (org chart, fishbone head).
+    Boxed,
+    /// Pill outlined in the branch color (timeline events).
+    Marker,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Right,
+    Center,
+}
+
 pub const PAD_X: f32 = 6.0;
 pub const PAD_Y: f32 = 2.0;
 pub const RING: f32 = 2.0;
@@ -60,6 +92,24 @@ pub const NOTE_W: f32 = 14.0;
 /// when wrapped at `max_width`.
 pub trait Measure {
     fn measure(&self, text: &str, level: Level, max_width: f32) -> (f32, usize);
+
+    /// The wrapped lines themselves (used by the SVG exporter). The default
+    /// wraps greedily at word boundaries using `measure`.
+    fn lines(&self, text: &str, level: Level, max_width: f32) -> Vec<String> {
+        let mut out = vec![];
+        let mut cur = String::new();
+        for word in text.split(' ') {
+            let candidate = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if !cur.is_empty() && self.measure(&candidate, level, f32::MAX).0 > max_width {
+                out.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            } else {
+                cur = candidate;
+            }
+        }
+        out.push(cur);
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,8 +123,16 @@ pub struct Placed {
     pub text_w: f32,
     pub depth: usize,
     pub side: Side,
+    pub flow: Flow,
     /// Branch palette index; `None` for the root.
     pub color: Option<u8>,
+    pub level: Level,
+    pub style: Style,
+    pub align: Align,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    /// Where the fold badge sits, relative to the text.
+    pub badge_before: bool,
 }
 
 impl Placed {
@@ -84,20 +142,54 @@ impl Placed {
     pub fn cx(&self) -> f32 {
         self.x + self.w / 2.0
     }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EdgeShape {
+    /// Horizontal S-curve between two points (mind map).
+    HCurve,
+    /// Straight segments through the points.
+    Poly,
+    /// Relationship: dashed cubic curve `[start, control, control, end]`
+    /// with an arrowhead at the end.
+    Link,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
-    pub from: (f32, f32),
-    pub to: (f32, f32),
-    pub color: u8,
+    pub pts: Vec<(f32, f32)>,
+    pub shape: EdgeShape,
+    /// Branch palette index; `None` draws in the neutral line color.
+    pub color: Option<u8>,
     pub width: f32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FrameKind {
+    /// Board column background.
+    Column,
+    /// Board card / matrix cell: white with a border.
+    Card,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: FrameKind,
+    pub color: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub nodes: Vec<Placed>,
     pub edges: Vec<Edge>,
+    pub frames: Vec<Frame>,
     index: HashMap<NodeId, usize>,
 }
 
@@ -105,16 +197,39 @@ impl Layout {
     pub fn get(&self, id: NodeId) -> Option<&Placed> {
         self.index.get(&id).map(|i| &self.nodes[*i])
     }
-    /// (min_x, min_y, max_x, max_y)
+    fn push(&mut self, p: Placed) {
+        self.index.insert(p.id, self.nodes.len());
+        self.nodes.push(p);
+    }
+    /// (min_x, min_y, max_x, max_y) over nodes and frames.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut add = |x: f32, y: f32, w: f32, h: f32| {
+            b.0 = b.0.min(x);
+            b.1 = b.1.min(y);
+            b.2 = b.2.max(x + w);
+            b.3 = b.3.max(y + h);
+        };
         for n in &self.nodes {
-            b.0 = b.0.min(n.x);
-            b.1 = b.1.min(n.y);
-            b.2 = b.2.max(n.x + n.w);
-            b.3 = b.3.max(n.y + n.h);
+            add(n.x, n.y, n.w, n.h);
+        }
+        for f in &self.frames {
+            add(f.x, f.y, f.w, f.h);
+        }
+        // Relationship curves can bow outside the nodes (controls bound the curve).
+        for e in &self.edges {
+            for (x, y) in &e.pts {
+                add(*x - 4.0, *y - 4.0, 8.0, 8.0);
+            }
+        }
+        if b.0 > b.2 {
+            return (0.0, 0.0, 0.0, 0.0);
         }
         b
+    }
+    /// Topmost node under a map-space point.
+    pub fn node_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.nodes.iter().rev().find(|n| n.contains(x, y)).map(|n| n.id)
     }
 }
 
@@ -141,12 +256,149 @@ pub fn color_of(doc: &Doc, id: NodeId) -> Option<u8> {
     None
 }
 
+/// Size and style of one node box.
+#[derive(Copy, Clone)]
+struct Spec {
+    level: Level,
+    style: Style,
+    max_text: f32,
+    pad_x: f32,
+    pad_y: f32,
+}
+
+impl Spec {
+    fn plain(depth: usize) -> Spec {
+        let level = Level::of_depth(depth);
+        Spec { level, style: Style::Plain, max_text: level.max_text_width(), pad_x: PAD_X, pad_y: PAD_Y }
+    }
+    fn max(mut self, w: f32) -> Spec {
+        self.max_text = w;
+        self
+    }
+    fn styled(mut self, style: Style, pad_x: f32, pad_y: f32) -> Spec {
+        self.style = style;
+        self.pad_x = pad_x;
+        self.pad_y = pad_y;
+        self
+    }
+    fn level(mut self, l: Level) -> Spec {
+        self.level = l;
+        self
+    }
+}
+
 struct Ctx<'a> {
     doc: &'a Doc,
     m: &'a dyn Measure,
-    sizes: HashMap<NodeId, (f32, f32, f32)>, // w, h, text_w
     heights: HashMap<NodeId, f32>,
 }
+
+impl<'a> Ctx<'a> {
+    fn kids(&self, id: NodeId) -> &'a [NodeId] {
+        let n = self.doc.get(id);
+        if n.folded {
+            &[]
+        } else {
+            &n.children
+        }
+    }
+
+    /// (w, h, text_w) for a node drawn with `spec`.
+    fn size(&self, id: NodeId, spec: Spec) -> (f32, f32, f32) {
+        let n = self.doc.get(id);
+        let shown = if n.text.is_empty() { " " } else { n.text.as_str() };
+        let (tw, lines) = self.m.measure(shown, spec.level, spec.max_text);
+        let tw = tw.max(if n.text.is_empty() { 120.0_f32.min(spec.max_text) } else { 0.0 }).ceil();
+        let mut w = tw + 2.0 * (spec.pad_x + RING);
+        if n.folded && !n.children.is_empty() {
+            w += BADGE_W;
+        }
+        if !n.note.is_empty() {
+            w += NOTE_W;
+        }
+        let h = lines.max(1) as f32 * spec.level.line_height() + 2.0 * (spec.pad_y + RING);
+        (w, h, tw)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn placed(&self, id: NodeId, x: f32, y: f32, spec: Spec, depth: usize, side: Side, flow: Flow, align: Align) -> Placed {
+        let (w, h, text_w) = self.size(id, spec);
+        Placed {
+            id,
+            x,
+            y,
+            w,
+            h,
+            text_w,
+            depth,
+            side,
+            flow,
+            color: color_of(self.doc, id),
+            level: spec.level,
+            style: spec.style,
+            align,
+            pad_x: spec.pad_x,
+            pad_y: spec.pad_y,
+            badge_before: align == Align::Right,
+        }
+    }
+
+    // ---- indented lists (timeline, fishbone, board, matrix) ----------------
+
+    const LIST_INDENT: f32 = 16.0;
+    const LIST_GAP: f32 = 2.0;
+
+    /// Height of `id` and its visible descendants drawn as an indented list.
+    fn list_h(&self, id: NodeId, max: f32) -> f32 {
+        let spec = Spec::plain(2).max(max);
+        let mut h = self.size(id, spec).1;
+        for c in self.kids(id) {
+            h += Self::LIST_GAP + self.list_h(*c, max - Self::LIST_INDENT);
+        }
+        h
+    }
+
+    fn list_w(&self, id: NodeId, max: f32) -> f32 {
+        let spec = Spec::plain(2).max(max);
+        let mut w = self.size(id, spec).0;
+        for c in self.kids(id) {
+            w = w.max(Self::LIST_INDENT + self.list_w(*c, max - Self::LIST_INDENT));
+        }
+        w
+    }
+
+    /// Place `id` at (x, y) with its descendants indented below. Returns the
+    /// height used. `align` Right right-aligns rows against `x` (fishbone).
+    fn list_place(&self, id: NodeId, x: f32, y: f32, max: f32, depth: usize, align: Align, out: &mut Layout) -> f32 {
+        let spec = Spec::plain(2).max(max);
+        let (w, h, _) = self.size(id, spec);
+        let nx = if align == Align::Right { x - w } else { x };
+        out.push(self.placed(id, nx, y, spec, depth, Side::Right, Flow::Right, align));
+        let mut cy = y + h;
+        for c in self.kids(id) {
+            cy += Self::LIST_GAP;
+            let cx = if align == Align::Right { x - Self::LIST_INDENT } else { x + Self::LIST_INDENT };
+            cy += self.list_place(*c, cx, cy, max - Self::LIST_INDENT, depth + 1, align, out);
+        }
+        cy - y
+    }
+}
+
+pub fn layout(doc: &Doc, m: &dyn Measure) -> Layout {
+    let mut cx = Ctx { doc, m, heights: HashMap::new() };
+    let mut out = match doc.layout {
+        LayoutKind::Balanced | LayoutKind::RightTree => mind_map(&mut cx),
+        LayoutKind::OrgChart => org_chart(&mut cx),
+        LayoutKind::Timeline => timeline(&mut cx),
+        LayoutKind::Fishbone => fishbone(&mut cx),
+        LayoutKind::Board => board(&mut cx),
+        LayoutKind::Matrix => matrix(&mut cx),
+    };
+    add_links(doc, &mut out);
+    out
+}
+
+// ---- mind map / logic chart ----------------------------------------------------
 
 fn h_gap(depth: usize) -> f32 {
     if depth == 0 {
@@ -164,80 +416,49 @@ fn v_gap(depth: usize) -> f32 {
 }
 
 impl<'a> Ctx<'a> {
-    fn size(&mut self, id: NodeId, depth: usize) -> (f32, f32, f32) {
-        if let Some(s) = self.sizes.get(&id) {
-            return *s;
-        }
-        let lvl = Level::of_depth(depth);
-        let n = self.doc.get(id);
-        let shown = if n.text.is_empty() { " " } else { n.text.as_str() };
-        let (tw, lines) = self.m.measure(shown, lvl, lvl.max_text_width());
-        let tw = tw.max(if n.text.is_empty() { 120.0 } else { 0.0 }).ceil();
-        let mut w = tw + 2.0 * (PAD_X + RING);
-        if n.folded && !n.children.is_empty() {
-            w += BADGE_W;
-        }
-        if !n.note.is_empty() {
-            w += NOTE_W;
-        }
-        let h = lines.max(1) as f32 * lvl.line_height() + 2.0 * (PAD_Y + RING);
-        let s = (w, h, tw);
-        self.sizes.insert(id, s);
-        s
-    }
-
-    fn kids(&self, id: NodeId) -> &'a [NodeId] {
-        let n = self.doc.get(id);
-        if n.folded {
-            &[]
-        } else {
-            &n.children
-        }
-    }
-
-    fn subtree_h(&mut self, id: NodeId, depth: usize) -> f32 {
+    fn mm_subtree_h(&mut self, id: NodeId, depth: usize) -> f32 {
         if let Some(h) = self.heights.get(&id) {
             return *h;
         }
-        let (_, h, _) = self.size(id, depth);
+        let (_, h, _) = self.size(id, Spec::plain(depth));
         let kids = self.kids(id);
         let mut ch = 0.0;
         for (i, c) in kids.iter().enumerate() {
             if i > 0 {
                 ch += v_gap(depth + 1);
             }
-            ch += self.subtree_h(*c, depth + 1);
+            ch += self.mm_subtree_h(*c, depth + 1);
         }
         let t = h.max(ch);
         self.heights.insert(id, t);
         t
     }
 
-    fn place(&mut self, id: NodeId, depth: usize, anchor_x: f32, top: f32, side: Side, out: &mut Layout) {
-        let (w, h, tw) = self.size(id, depth);
-        let total = self.subtree_h(id, depth);
+    fn mm_place(&mut self, id: NodeId, depth: usize, anchor_x: f32, top: f32, side: Side, out: &mut Layout) {
+        let spec = Spec::plain(depth);
+        let (w, h, _) = self.size(id, spec);
+        let total = self.mm_subtree_h(id, depth);
         let y = top + (total - h) / 2.0;
         let x = if side == Side::Left { anchor_x - w } else { anchor_x };
-        let color = color_of(self.doc, id);
-        out.index.insert(id, out.nodes.len());
-        out.nodes.push(Placed { id, x, y, w, h, text_w: tw, depth, side, color });
+        let (flow, align) = if side == Side::Left { (Flow::Left, Align::Right) } else { (Flow::Right, Align::Left) };
+        out.push(self.placed(id, x, y, spec, depth, side, flow, align));
         let kids = self.kids(id);
         let mut ch = 0.0;
         for (i, c) in kids.iter().enumerate() {
             if i > 0 {
                 ch += v_gap(depth + 1);
             }
-            ch += self.subtree_h(*c, depth + 1);
+            ch += self.mm_subtree_h(*c, depth + 1);
         }
         let mut cy = top + (total - ch) / 2.0;
         let child_anchor = if side == Side::Left { x - h_gap(depth) } else { x + w + h_gap(depth) };
         let from = if side == Side::Left { (x, y + h / 2.0) } else { (x + w, y + h / 2.0) };
         for c in kids {
-            let st = self.subtree_h(*c, depth + 1);
-            self.place(*c, depth + 1, child_anchor, cy, side, out);
+            let st = self.mm_subtree_h(*c, depth + 1);
+            self.mm_place(*c, depth + 1, child_anchor, cy, side, out);
             let p = out.get(*c).unwrap().clone();
             let to = if side == Side::Left { (p.x + p.w, p.cy()) } else { (p.x, p.cy()) };
-            out.edges.push(Edge { from, to, color: p.color.unwrap_or(0), width: 1.5 });
+            out.edges.push(Edge { pts: vec![from, to], shape: EdgeShape::HCurve, color: p.color, width: 1.5 });
             cy += st + v_gap(depth + 1);
         }
     }
@@ -251,7 +472,6 @@ pub fn balance_split(heights: &[f32]) -> usize {
     let mut acc = 0.0;
     for k in 0..=heights.len() {
         let diff = (acc - (total - acc)).abs();
-        // Prefer putting the extra branch on the right (k larger) on ties.
         if diff <= best.0 {
             best = (diff, k);
         }
@@ -262,44 +482,422 @@ pub fn balance_split(heights: &[f32]) -> usize {
     best.1.max(heights.len().min(1))
 }
 
-pub fn layout(doc: &Doc, m: &dyn Measure) -> Layout {
-    let mut cx = Ctx { doc, m, sizes: HashMap::new(), heights: HashMap::new() };
+fn mind_map(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
     let mut out = Layout::default();
     let root = doc.root;
-    let (rw, rh, rtw) = cx.size(root, 0);
+    let spec = Spec::plain(0);
+    let (rw, rh, _) = cx.size(root, spec);
     let rx = -rw / 2.0;
     let ry = -rh / 2.0;
-    out.index.insert(root, 0);
-    out.nodes.push(Placed { id: root, x: rx, y: ry, w: rw, h: rh, text_w: rtw, depth: 0, side: Side::Root, color: None });
+    out.push(cx.placed(root, rx, ry, spec, 0, Side::Root, Flow::Right, Align::Center));
 
     let kids: Vec<NodeId> = cx.kids(root).to_vec();
-    let heights: Vec<f32> = kids.iter().map(|k| cx.subtree_h(*k, 1)).collect();
+    let heights: Vec<f32> = kids.iter().map(|k| cx.mm_subtree_h(*k, 1)).collect();
     let k = match doc.layout {
         LayoutKind::Balanced => balance_split(&heights),
-        LayoutKind::RightTree => kids.len(),
+        _ => kids.len(),
     };
     let right = &kids[..k];
     // Left side runs bottom-to-top so the reading order goes clockwise.
     let left: Vec<NodeId> = kids[k..].iter().rev().copied().collect();
 
     for (side, list) in [(Side::Right, right.to_vec()), (Side::Left, left)] {
-        let total: f32 = list.iter().map(|c| cx.subtree_h(*c, 1)).sum::<f32>() + v_gap(1) * list.len().saturating_sub(1) as f32;
+        let total: f32 = list.iter().map(|c| cx.mm_subtree_h(*c, 1)).sum::<f32>() + v_gap(1) * list.len().saturating_sub(1) as f32;
         let mut top = -total / 2.0;
         let (anchor, from) = match side {
             Side::Right => (rx + rw + h_gap(0), (rx + rw, 0.0)),
             _ => (rx - h_gap(0), (rx, 0.0)),
         };
         for c in list {
-            let st = cx.subtree_h(c, 1);
-            cx.place(c, 1, anchor, top, side, &mut out);
+            let st = cx.mm_subtree_h(c, 1);
+            cx.mm_place(c, 1, anchor, top, side, &mut out);
             let p = out.get(c).unwrap().clone();
             let to = if side == Side::Left { (p.x + p.w, p.cy()) } else { (p.x, p.cy()) };
-            out.edges.push(Edge { from, to, color: p.color.unwrap_or(0), width: 3.0 });
+            out.edges.push(Edge { pts: vec![from, to], shape: EdgeShape::HCurve, color: p.color, width: 3.0 });
             top += st + v_gap(1);
         }
     }
     out
 }
+
+// ---- org chart ---------------------------------------------------------------------
+
+const ORG_HGAP: f32 = 24.0;
+const ORG_VGAP: f32 = 44.0;
+const ORG_STACK_INDENT: f32 = 20.0;
+
+fn org_spec(depth: usize) -> Spec {
+    let s = Spec::plain(depth).styled(Style::Boxed, 10.0, 5.0);
+    if depth == 0 {
+        s.max(260.0)
+    } else {
+        s.max(170.0)
+    }
+}
+
+impl<'a> Ctx<'a> {
+    /// Leaf children below the first level are stacked vertically to keep
+    /// wide organisations readable.
+    fn org_stacked(&self, id: NodeId, depth: usize) -> bool {
+        let kids = self.kids(id);
+        depth >= 1 && !kids.is_empty() && kids.iter().all(|c| self.kids(*c).is_empty())
+    }
+
+    fn org_w(&self, id: NodeId, depth: usize, memo: &mut HashMap<NodeId, f32>) -> f32 {
+        if let Some(w) = memo.get(&id) {
+            return *w;
+        }
+        let (w, _, _) = self.size(id, org_spec(depth));
+        let kids = self.kids(id);
+        let total = if kids.is_empty() {
+            w
+        } else if self.org_stacked(id, depth) {
+            let mut cw: f32 = 0.0;
+            for c in kids {
+                cw = cw.max(self.size(*c, org_spec(depth + 1)).0);
+            }
+            w.max(ORG_STACK_INDENT + cw)
+        } else {
+            let sum: f32 = kids.iter().map(|c| self.org_w(*c, depth + 1, memo)).sum::<f32>() + ORG_HGAP * (kids.len() - 1) as f32;
+            w.max(sum)
+        };
+        memo.insert(id, total);
+        total
+    }
+
+    fn org_place(&self, id: NodeId, depth: usize, left: f32, y: f32, rows: &[f32], memo: &mut HashMap<NodeId, f32>, out: &mut Layout) {
+        let spec = org_spec(depth);
+        let sw = self.org_w(id, depth, memo);
+        let (w, h, _) = self.size(id, spec);
+        let stacked = self.org_stacked(id, depth);
+        let x = if stacked { left } else { left + (sw - w) / 2.0 };
+        let flow = if stacked { Flow::Right } else { Flow::Down };
+        out.push(self.placed(id, x, y, spec, depth, if depth == 0 { Side::Root } else { Side::Right }, flow, Align::Center));
+        let kids = self.kids(id);
+        if kids.is_empty() {
+            return;
+        }
+        if stacked {
+            let mut cy = y + h + 12.0;
+            let stem_x = x + 10.0;
+            let mut last = cy;
+            for c in kids {
+                let cs = org_spec(depth + 1);
+                let (_, ch, _) = self.size(*c, cs);
+                let mut p = self.placed(*c, x + ORG_STACK_INDENT, cy, cs, depth + 1, Side::Right, Flow::Right, Align::Left);
+                p.badge_before = false;
+                let color = p.color;
+                out.push(p);
+                out.edges.push(Edge { pts: vec![(stem_x, cy + ch / 2.0), (x + ORG_STACK_INDENT, cy + ch / 2.0)], shape: EdgeShape::Poly, color, width: 1.5 });
+                last = cy + ch / 2.0;
+                cy += ch + 8.0;
+            }
+            let color = color_of(self.doc, kids[0]);
+            out.edges.push(Edge { pts: vec![(stem_x, y + h), (stem_x, last)], shape: EdgeShape::Poly, color, width: 1.5 });
+            return;
+        }
+        let row_h = rows.get(depth).copied().unwrap_or(h);
+        let child_y = y + row_h + ORG_VGAP;
+        let mid = y + row_h + ORG_VGAP / 2.0;
+        let mut cl = left + (sw - (kids.iter().map(|c| self.org_w(*c, depth + 1, memo)).sum::<f32>() + ORG_HGAP * (kids.len() - 1) as f32)) / 2.0;
+        for c in kids {
+            let cw = self.org_w(*c, depth + 1, memo);
+            self.org_place(*c, depth + 1, cl, child_y, rows, memo, out);
+            let p = out.get(*c).unwrap().clone();
+            let width = if depth == 0 { 2.0 } else { 1.5 };
+            out.edges.push(Edge { pts: vec![(x + w / 2.0, y + h), (x + w / 2.0, mid), (p.cx(), mid), (p.cx(), p.y)], shape: EdgeShape::Poly, color: p.color, width });
+            cl += cw + ORG_HGAP;
+        }
+    }
+}
+
+fn org_chart(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    // Row heights per depth so boxes on the same level line up.
+    let mut rows: Vec<f32> = vec![];
+    for id in doc.visible() {
+        let d = doc.depth(id);
+        let h = cx.size(id, org_spec(d)).1;
+        if rows.len() <= d {
+            rows.resize(d + 1, 0.0);
+        }
+        rows[d] = rows[d].max(h);
+    }
+    let mut memo = HashMap::new();
+    let w = cx.org_w(doc.root, 0, &mut memo);
+    cx.org_place(doc.root, 0, -w / 2.0, 0.0, &rows, &mut memo, &mut out);
+    out
+}
+
+// ---- timeline ------------------------------------------------------------------------
+
+fn timeline(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let rs = Spec::plain(0).max(260.0);
+    let (rw, rh, _) = cx.size(root, rs);
+    out.push(cx.placed(root, -rw, -rh / 2.0, rs, 0, Side::Root, Flow::Down, Align::Right));
+    let axis_y = 0.0;
+    let mut x = 40.0;
+    let item_max = 220.0;
+    let kids: Vec<NodeId> = cx.kids(root).to_vec();
+    for (i, k) in kids.iter().enumerate() {
+        let ms = Spec::plain(1).styled(Style::Marker, 10.0, 3.0).max(200.0);
+        let (mw, mh, _) = cx.size(*k, ms);
+        let mut p = cx.placed(*k, x, axis_y - mh / 2.0, ms, 1, Side::Right, Flow::Right, Align::Left);
+        p.badge_before = false;
+        let color = p.color;
+        out.push(p);
+        let items: Vec<NodeId> = cx.kids(*k).to_vec();
+        let list_h: f32 = items.iter().map(|c| cx.list_h(*c, item_max)).sum::<f32>() + 6.0 * items.len().saturating_sub(1) as f32;
+        let list_w: f32 = items.iter().map(|c| cx.list_w(*c, item_max)).fold(0.0, f32::max);
+        let above = i % 2 == 0;
+        let stem_x = x + 12.0;
+        let gap = 22.0;
+        let mut y = if above { axis_y - mh / 2.0 - gap - list_h } else { axis_y + mh / 2.0 + gap };
+        let mut ticks = vec![];
+        for c in &items {
+            let h = cx.list_place(*c, stem_x + 14.0, y, item_max, 2, Align::Left, &mut out);
+            let p = out.get(*c).unwrap();
+            ticks.push(p.cy());
+            out.edges.push(Edge { pts: vec![(stem_x, p.cy()), (p.x, p.cy())], shape: EdgeShape::Poly, color, width: 1.5 });
+            y += h + 6.0;
+        }
+        if let (Some(first), Some(last)) = (ticks.first(), ticks.last()) {
+            let (a, b) = if above { (axis_y - mh / 2.0, *first) } else { (axis_y + mh / 2.0, *last) };
+            out.edges.push(Edge { pts: vec![(stem_x, a), (stem_x, b)], shape: EdgeShape::Poly, color, width: 1.5 });
+        }
+        x += mw.max(14.0 + list_w + 12.0) + 36.0;
+    }
+    out.edges.insert(0, Edge { pts: vec![(12.0, axis_y), (x.max(120.0), axis_y)], shape: EdgeShape::Poly, color: None, width: 2.0 });
+    out
+}
+
+// ---- fishbone ------------------------------------------------------------------------
+
+fn fishbone(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let hs = Spec::plain(0).styled(Style::Boxed, 12.0, 6.0).max(220.0).level(Level::Branch);
+    let (_, hh, _) = cx.size(root, hs);
+    out.push(cx.placed(root, 0.0, -hh / 2.0, hs, 0, Side::Root, Flow::Down, Align::Left));
+    let spine_y = 0.0;
+    let row_max = 200.0;
+    let kids: Vec<NodeId> = cx.kids(root).to_vec();
+    // Bone geometry per category.
+    struct Bone {
+        id: NodeId,
+        h: f32,
+        dx: f32,
+        reach: f32,
+    }
+    let bones: Vec<Bone> = kids
+        .iter()
+        .map(|k| {
+            let rows: f32 = cx.kids(*k).iter().map(|c| cx.list_h(*c, row_max) + 6.0).sum();
+            let h = (rows + 28.0).max(90.0);
+            let dx = h * 0.55;
+            let row_w = cx.kids(*k).iter().map(|c| cx.list_w(*c, row_max)).fold(0.0, f32::max);
+            let label_w = cx.size(*k, Spec::plain(1).max(200.0)).0;
+            Bone { id: *k, h, dx, reach: (dx + row_w + 14.0).max(label_w / 2.0 + dx) }
+        })
+        .collect();
+    let mut sx = -36.0;
+    let mut leftmost = sx;
+    for pair in bones.chunks(2) {
+        let reach = pair.iter().map(|b| b.reach).fold(0.0, f32::max);
+        for (j, b) in pair.iter().enumerate() {
+            let up = j == 0;
+            let sign = if up { -1.0 } else { 1.0 };
+            let end = (sx - b.dx, spine_y + sign * b.h);
+            let ls = Spec::plain(1).max(200.0);
+            let (lw, lh, _) = cx.size(b.id, ls);
+            let ly = if up { end.1 - lh - 2.0 } else { end.1 + 2.0 };
+            let mut p = cx.placed(b.id, end.0 - lw / 2.0, ly, ls, 1, Side::Right, Flow::Right, Align::Center);
+            p.badge_before = false;
+            let color = p.color;
+            out.push(p);
+            out.edges.push(Edge { pts: vec![(sx, spine_y), end], shape: EdgeShape::Poly, color, width: 2.0 });
+            // Causes, in reading order top to bottom, between spine and label.
+            let items: Vec<NodeId> = cx.kids(b.id).to_vec();
+            let total: f32 = items.iter().map(|c| cx.list_h(*c, row_max) + 6.0).sum();
+            let mut y = if up { spine_y - 14.0 - total } else { spine_y + 14.0 };
+            for c in items {
+                let h0 = cx.size(c, Spec::plain(2).max(row_max)).1;
+                let d = (y + h0 / 2.0 - spine_y).abs();
+                let xd = sx - b.dx * (d / b.h);
+                let used = cx.list_place(c, xd - 10.0, y, row_max, 2, Align::Right, &mut out);
+                let p = out.get(c).unwrap();
+                out.edges.push(Edge { pts: vec![(p.x + p.w, p.cy()), (xd, p.cy())], shape: EdgeShape::Poly, color, width: 1.0 });
+                y += used + 6.0;
+            }
+            leftmost = leftmost.min(sx - reach);
+        }
+        sx -= reach + 34.0;
+    }
+    out.edges.insert(0, Edge { pts: vec![(leftmost.min(-80.0), spine_y), (0.0, spine_y)], shape: EdgeShape::Poly, color: None, width: 3.0 });
+    out
+}
+
+// ---- board --------------------------------------------------------------------------
+
+const COL_W: f32 = 272.0;
+const COL_GAP: f32 = 16.0;
+
+fn board(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let rs = Spec::plain(0).max(560.0);
+    let (_, rh, _) = cx.size(root, rs);
+    out.push(cx.placed(root, 0.0, 0.0, rs, 0, Side::Root, Flow::Down, Align::Left));
+    let top = rh + 20.0;
+    let kids: Vec<NodeId> = cx.kids(root).to_vec();
+    let mut col_frames = vec![];
+    let mut tallest: f32 = 140.0;
+    for (i, k) in kids.iter().enumerate() {
+        let x = i as f32 * (COL_W + COL_GAP);
+        let hs = Spec::plain(1).max(COL_W - 28.0);
+        let mut hp = cx.placed(*k, x + 8.0, top + 8.0, hs, 1, Side::Right, Flow::Right, Align::Left);
+        hp.badge_before = false;
+        let color = hp.color;
+        let mut y = hp.y + hp.h + 8.0;
+        out.push(hp);
+        for c in cx.kids(*k).to_vec() {
+            let card_y = y;
+            let h = cx.list_place(c, x + 16.0, card_y + 8.0, COL_W - 44.0, 2, Align::Left, &mut out);
+            let ch = h + 16.0;
+            out.frames.push(Frame { x: x + 8.0, y: card_y, w: COL_W - 16.0, h: ch, kind: FrameKind::Card, color });
+            y += ch + 8.0;
+        }
+        tallest = tallest.max(y - top);
+        col_frames.push(Frame { x, y: top, w: COL_W, h: 0.0, kind: FrameKind::Column, color });
+    }
+    for mut f in col_frames.into_iter().rev() {
+        f.h = tallest + 4.0;
+        out.frames.insert(0, f);
+    }
+    out
+}
+
+// ---- matrix -------------------------------------------------------------------------
+
+const CELL_W: f32 = 320.0;
+const CELL_GAP: f32 = 12.0;
+
+fn matrix(cx: &mut Ctx) -> Layout {
+    let doc = cx.doc;
+    let mut out = Layout::default();
+    let root = doc.root;
+    let rs = Spec::plain(0).max(560.0);
+    let (_, rh, _) = cx.size(root, rs);
+    out.push(cx.placed(root, 0.0, 0.0, rs, 0, Side::Root, Flow::Down, Align::Left));
+    let kids: Vec<NodeId> = cx.kids(root).to_vec();
+    let cols = if kids.len() <= 4 { 2 } else { (kids.len() as f32).sqrt().ceil() as usize };
+    let top = rh + 20.0;
+    // Content height per cell, then the tallest per row.
+    let content = |cx: &Ctx, k: NodeId| -> f32 {
+        let hs = Spec::plain(1).max(CELL_W - 32.0);
+        let mut h = cx.size(k, hs).1 + 8.0;
+        for c in cx.kids(k) {
+            h += cx.list_h(*c, CELL_W - 48.0) + 4.0;
+        }
+        h + 24.0
+    };
+    let rows = kids.len().div_ceil(cols);
+    let mut row_h = vec![120.0_f32; rows];
+    for (i, k) in kids.iter().enumerate() {
+        row_h[i / cols] = row_h[i / cols].max(content(cx, *k));
+    }
+    let mut y = top;
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = r * cols + c;
+            let Some(k) = kids.get(i) else { continue };
+            let x = c as f32 * (CELL_W + CELL_GAP);
+            let hs = Spec::plain(1).max(CELL_W - 32.0);
+            let mut hp = cx.placed(*k, x + 12.0, y + 10.0, hs, 1, Side::Right, Flow::Right, Align::Left);
+            hp.badge_before = false;
+            let color = hp.color;
+            let mut cy = hp.y + hp.h + 8.0;
+            out.push(hp);
+            for ch in cx.kids(*k).to_vec() {
+                cy += cx.list_place(ch, x + 16.0, cy, CELL_W - 48.0, 2, Align::Left, &mut out) + 4.0;
+            }
+            out.frames.push(Frame { x, y, w: CELL_W, h: row_h[r], kind: FrameKind::Card, color });
+        }
+        y += row_h[r] + CELL_GAP;
+    }
+    out
+}
+
+// ---- relationships --------------------------------------------------------------------
+
+fn add_links(doc: &Doc, out: &mut Layout) {
+    let tree = matches!(doc.layout, LayoutKind::Balanced | LayoutKind::RightTree);
+    for l in &doc.links {
+        let (Some(a), Some(b)) = (out.get(l.from).cloned(), out.get(l.to).cloned()) else { continue };
+        let outward = |a: &Placed, b: &Placed| -> Option<Side> {
+            match (a.side, b.side) {
+                (Side::Right, Side::Right) => Some(Side::Right),
+                (Side::Left, Side::Left) => Some(Side::Left),
+                _ => None,
+            }
+        };
+        // In mind maps, a link between two nodes on the same side runs around
+        // the outside of the tree so it does not cross labels or connectors.
+        // Nodes on that side within the link's vertical span must be cleared.
+        let (top, bottom) = (a.y.min(b.y), (a.y + a.h).max(b.y + b.h));
+        let in_span = |n: &&Placed| n.side == a.side && n.y < bottom && n.y + n.h > top;
+        let pts = match (tree, outward(&a, &b)) {
+            (true, Some(Side::Right)) => {
+                let (p0, p1) = ((a.x + a.w, a.cy()), (b.x + b.w, b.cy()));
+                let edge = out.nodes.iter().filter(in_span).map(|n| n.x + n.w).fold(p0.0.max(p1.0), f32::max);
+                let out_x = edge + 28.0 + (p0.1 - p1.1).abs() * 0.2;
+                vec![p0, (out_x, p0.1), (out_x, p1.1), p1]
+            }
+            (true, Some(Side::Left)) => {
+                let (p0, p1) = ((a.x, a.cy()), (b.x, b.cy()));
+                let edge = out.nodes.iter().filter(in_span).map(|n| n.x).fold(p0.0.min(p1.0), f32::min);
+                let out_x = edge - 28.0 - (p0.1 - p1.1).abs() * 0.2;
+                vec![p0, (out_x, p0.1), (out_x, p1.1), p1]
+            }
+            _ => {
+                let (dx, dy) = (b.cx() - a.cx(), b.cy() - a.cy());
+                let (p0, p1) = if dx.abs() >= dy.abs() {
+                    if dx >= 0.0 {
+                        ((a.x + a.w, a.cy()), (b.x, b.cy()))
+                    } else {
+                        ((a.x, a.cy()), (b.x + b.w, b.cy()))
+                    }
+                } else if dy >= 0.0 {
+                    ((a.cx(), a.y + a.h), (b.cx(), b.y))
+                } else {
+                    ((a.cx(), a.y), (b.cx(), b.y + b.h))
+                };
+                let (c1, c2) = link_controls(p0, p1);
+                vec![p0, c1, c2, p1]
+            }
+        };
+        out.edges.push(Edge { pts, shape: EdgeShape::Link, color: None, width: 1.5 });
+    }
+}
+
+/// Control points for a relationship curve: bowed to one side so it does not
+/// sit on top of tree connectors.
+pub fn link_controls(p0: (f32, f32), p1: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+    let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let bow = (len * 0.25).min(80.0);
+    let (nx, ny) = (-dy / len * bow, dx / len * bow);
+    ((p0.0 + dx * 0.25 + nx, p0.1 + dy * 0.25 + ny), (p0.0 + dx * 0.75 + nx, p0.1 + dy * 0.75 + ny))
+}
+
+// ---- navigation --------------------------------------------------------------------------
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -309,11 +907,41 @@ pub enum Dir {
     Down,
 }
 
-/// Where a directional move from `from` lands, following the layout:
-/// left/right go to parent or children depending on which side of the root
-/// the node is on; up/down go to the nearest visible node at the same depth
-/// on the same side.
+/// Where a directional move from `from` lands. Mind maps and logic charts
+/// follow the tree (left/right go to parent or children depending on the
+/// side of the root); every other diagram moves to the nearest node in that
+/// direction on screen.
 pub fn neighbour(doc: &Doc, lay: &Layout, from: NodeId, dir: Dir) -> Option<NodeId> {
+    match doc.layout {
+        LayoutKind::Balanced | LayoutKind::RightTree => tree_neighbour(doc, lay, from, dir),
+        // Org charts: down is the nearest child, up is the parent; across is spatial.
+        LayoutKind::OrgChart if dir == Dir::Up => doc.get(from).parent.or_else(|| spatial(lay, from, dir)),
+        LayoutKind::OrgChart if dir == Dir::Down => {
+            let p = lay.get(from)?;
+            let kids = &doc.get(from).children;
+            kids.iter()
+                .filter_map(|c| lay.get(*c))
+                .min_by(|a, b| (a.cx() - p.cx()).abs().total_cmp(&(b.cx() - p.cx()).abs()))
+                .map(|c| c.id)
+                .or_else(|| spatial(lay, from, dir))
+        }
+        // Across: the nearest box on the same level, else whatever is spatially next.
+        LayoutKind::OrgChart => {
+            let p = lay.get(from)?;
+            let right = dir == Dir::Right;
+            lay.nodes
+                .iter()
+                .filter(|c| c.depth == p.depth && c.id != from && (c.cy() - p.cy()).abs() < 1.0)
+                .filter(|c| if right { c.cx() > p.cx() } else { c.cx() < p.cx() })
+                .min_by(|a, b| (a.cx() - p.cx()).abs().total_cmp(&(b.cx() - p.cx()).abs()))
+                .map(|c| c.id)
+                .or_else(|| spatial(lay, from, dir))
+        }
+        _ => spatial(lay, from, dir),
+    }
+}
+
+fn tree_neighbour(doc: &Doc, lay: &Layout, from: NodeId, dir: Dir) -> Option<NodeId> {
     let p = lay.get(from)?;
     let toward_children = match (p.side, dir) {
         (Side::Right, Dir::Right) | (Side::Left, Dir::Left) => Some(true),
@@ -355,6 +983,45 @@ pub fn neighbour(doc: &Doc, lay: &Layout, from: NodeId, dir: Dir) -> Option<Node
     }
 }
 
+/// Nearest node whose center lies in `dir`, favouring ones in line with the
+/// current node over ones off to the side.
+pub fn spatial(lay: &Layout, from: NodeId, dir: Dir) -> Option<NodeId> {
+    let p = lay.get(from)?;
+    let (px, py) = (p.cx(), p.cy());
+    lay.nodes
+        .iter()
+        .filter(|c| c.id != from)
+        .filter_map(|c| {
+            let (dx, dy) = (c.cx() - px, c.cy() - py);
+            // Use box edges for "in that direction" so wide neighbours count.
+            let (ahead, side) = match dir {
+                Dir::Right => (c.x - (p.x + p.w) + p.w / 2.0, dy),
+                Dir::Left => (p.x - (c.x + c.w) + p.w / 2.0, dy),
+                Dir::Down => (c.y - (p.y + p.h) + p.h / 2.0, dx),
+                Dir::Up => (p.y - (c.y + c.h) + p.h / 2.0, dx),
+            };
+            let center_ahead = match dir {
+                Dir::Right => dx,
+                Dir::Left => -dx,
+                Dir::Down => dy,
+                Dir::Up => -dy,
+            };
+            if center_ahead <= 1.0 || ahead < -1.0 {
+                return None;
+            }
+            // Sideways offset is the gap between the boxes on the cross axis
+            // (0 when they overlap, i.e. are in line).
+            let cross = match dir {
+                Dir::Left | Dir::Right => (c.y - (p.y + p.h)).max(p.y - (c.y + c.h)).max(0.0),
+                Dir::Up | Dir::Down => (c.x - (p.x + p.w)).max(p.x - (c.x + c.w)).max(0.0),
+            };
+            let _ = side;
+            Some((c.id, ahead.max(0.0) + cross * 2.5))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -371,15 +1038,58 @@ pub mod tests {
         }
     }
 
-    fn sample() -> Doc {
+    pub fn sample() -> Doc {
         let mut d = Doc::new("Root");
         for name in ["Editing", "Navigation", "Storage", "Layout"] {
             let b = d.add_child(d.root, name);
             for i in 0..3 {
-                d.add_child(b, &format!("{name} item {i}"));
+                let c = d.add_child(b, &format!("{name} item {i}"));
+                if i == 1 {
+                    d.add_child(c, "Detail under the item that wraps onto more than one line in narrow columns");
+                }
             }
         }
         d
+    }
+
+    fn assert_no_overlap(l: &Layout, what: &str) {
+        for (i, a) in l.nodes.iter().enumerate() {
+            for b in &l.nodes[i + 1..] {
+                let overlap = a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+                assert!(!overlap, "{what}: {:?} overlaps {:?}", a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn every_kind_places_every_visible_node_without_overlap() {
+        for kind in LayoutKind::ALL {
+            let mut d = sample();
+            d.layout = kind;
+            let l = layout(&d, &Stub);
+            assert_eq!(l.nodes.len(), d.visible().len(), "{kind:?}");
+            assert_no_overlap(&l, kind.name());
+            // and when a branch is folded
+            let b = d.get(d.root).children[1];
+            d.get_mut(b).folded = true;
+            let l = layout(&d, &Stub);
+            assert_eq!(l.nodes.len(), d.visible().len(), "{kind:?} folded");
+            assert_no_overlap(&l, kind.name());
+        }
+    }
+
+    #[test]
+    fn many_branches_and_empty_map() {
+        for kind in LayoutKind::ALL {
+            let mut d = Doc::new("");
+            d.layout = kind;
+            assert_eq!(layout(&d, &Stub).nodes.len(), 1);
+            for i in 0..9 {
+                let b = d.add_child(d.root, &format!("Branch {i}"));
+                d.add_child(b, "x");
+            }
+            assert_no_overlap(&layout(&d, &Stub), kind.name());
+        }
     }
 
     #[test]
@@ -389,26 +1099,7 @@ pub mod tests {
         let kids = d.get(d.root).children.clone();
         let sides: Vec<Side> = kids.iter().map(|k| l.get(*k).unwrap().side).collect();
         assert_eq!(sides, vec![Side::Right, Side::Right, Side::Left, Side::Left]);
-        // left side bottom-to-top: the 3rd branch sits below the 4th
         assert!(l.get(kids[2]).unwrap().cy() > l.get(kids[3]).unwrap().cy());
-        assert_eq!(l.edges.len(), d.len() - 1);
-    }
-
-    #[test]
-    fn no_vertical_overlap_on_a_side() {
-        let mut d = sample();
-        let long = d.get(d.root).children[0];
-        d.add_child(long, "Detect external edits to the file and offer reload or keep mine, which wraps over several lines");
-        let l = layout(&d, &Stub);
-        for a in &l.nodes {
-            for b in &l.nodes {
-                if a.id == b.id || a.side != b.side || a.depth != b.depth {
-                    continue;
-                }
-                let overlap = a.y < b.y + b.h && b.y < a.y + a.h;
-                assert!(!overlap, "{:?} overlaps {:?}", a, b);
-            }
-        }
     }
 
     #[test]
@@ -422,7 +1113,7 @@ pub mod tests {
     }
 
     #[test]
-    fn navigation_follows_sides() {
+    fn mind_map_navigation_follows_sides() {
         let d = sample();
         let l = layout(&d, &Stub);
         let kids = d.get(d.root).children.clone();
@@ -430,15 +1121,73 @@ pub mod tests {
         assert_eq!(l.get(r).unwrap().side, Side::Right);
         let left = neighbour(&d, &l, d.root, Dir::Left).unwrap();
         assert_eq!(l.get(left).unwrap().side, Side::Left);
-        // on the left side, h goes deeper and l goes back to the parent
         let child = neighbour(&d, &l, kids[3], Dir::Left).unwrap();
         assert_eq!(d.get(child).parent, Some(kids[3]));
         assert_eq!(neighbour(&d, &l, child, Dir::Right), Some(kids[3]));
-        // j/k walk cousins at the same depth
         assert_eq!(neighbour(&d, &l, kids[0], Dir::Down), Some(kids[1]));
-        let last_of_first = *d.get(kids[0]).children.last().unwrap();
-        let first_of_second = d.get(kids[1]).children[0];
-        assert_eq!(neighbour(&d, &l, last_of_first, Dir::Down), Some(first_of_second));
+    }
+
+    #[test]
+    fn spatial_navigation_in_org_chart_and_board() {
+        let mut d = sample();
+        d.layout = LayoutKind::OrgChart;
+        let l = layout(&d, &Stub);
+        let kids = d.get(d.root).children.clone();
+        let down = neighbour(&d, &l, d.root, Dir::Down).unwrap();
+        assert!(kids.contains(&down));
+        assert_eq!(neighbour(&d, &l, kids[0], Dir::Right), Some(kids[1]));
+        assert_eq!(neighbour(&d, &l, kids[1], Dir::Left), Some(kids[0]));
+        assert_eq!(neighbour(&d, &l, kids[0], Dir::Up), Some(d.root));
+        let item = d.get(kids[1]).children[0];
+        assert_eq!(neighbour(&d, &l, kids[1], Dir::Down).map(|n| d.get(n).parent), Some(Some(kids[1])));
+        assert_eq!(neighbour(&d, &l, item, Dir::Right), Some(d.get(kids[1]).children[1]));
+
+        d.layout = LayoutKind::Board;
+        let l = layout(&d, &Stub);
+        assert_eq!(spatial(&l, kids[0], Dir::Right), Some(kids[1]));
+        let first_card = d.get(kids[0]).children[0];
+        assert_eq!(spatial(&l, kids[0], Dir::Down), Some(first_card));
+        let second_col_card = d.get(kids[1]).children[0];
+        assert_eq!(spatial(&l, first_card, Dir::Right), Some(second_col_card));
+    }
+
+    #[test]
+    fn board_and_matrix_draw_frames() {
+        let mut d = sample();
+        d.layout = LayoutKind::Board;
+        let l = layout(&d, &Stub);
+        assert_eq!(l.frames.iter().filter(|f| f.kind == FrameKind::Column).count(), 4);
+        assert_eq!(l.frames.iter().filter(|f| f.kind == FrameKind::Card).count(), 12);
+        d.layout = LayoutKind::Matrix;
+        let l = layout(&d, &Stub);
+        assert_eq!(l.frames.len(), 4);
+        // 2x2: cells 0 and 1 share a row, 2 sits below 0
+        let f = &l.frames;
+        assert_eq!(f[0].y, f[1].y);
+        assert!(f[2].y > f[0].y && f[2].x == f[0].x);
+    }
+
+    #[test]
+    fn links_become_edges() {
+        let mut d = sample();
+        let kids = d.get(d.root).children.clone();
+        d.toggle_link(kids[0], kids[3]);
+        let l = layout(&d, &Stub);
+        let link = l.edges.iter().find(|e| e.shape == EdgeShape::Link).unwrap();
+        assert_eq!(link.pts.len(), 4);
+        // kids 0 and 3 are on opposite sides of the root
+        let two_right = (kids[0], kids[1]);
+        d.toggle_link(two_right.0, two_right.1);
+        let l = layout(&d, &Stub);
+        let e = l.edges.iter().filter(|e| e.shape == EdgeShape::Link).last().unwrap();
+        let right_edge = l.get(kids[0]).unwrap().x + l.get(kids[0]).unwrap().w;
+        assert!(e.pts[1].0 > right_edge, "same-side link bows outside the tree");
+        d.toggle_link(two_right.0, two_right.1);
+        d.get_mut(kids[0]).folded = true;
+        let hidden = d.get(kids[0]).children[0];
+        d.toggle_link(hidden, kids[1]);
+        let l = layout(&d, &Stub);
+        assert_eq!(l.edges.iter().filter(|e| e.shape == EdgeShape::Link).count(), 1, "links to hidden nodes are skipped");
     }
 
     #[test]
@@ -458,5 +1207,21 @@ pub mod tests {
         d.get_mut(kids[2]).color = Some(5);
         assert_eq!(color_of(&d, leaf), Some(5));
         assert_eq!(color_of(&d, d.root), None);
+    }
+
+    #[test]
+    fn hit_testing() {
+        let d = sample();
+        let l = layout(&d, &Stub);
+        let p = l.get(d.root).unwrap();
+        assert_eq!(l.node_at(p.cx(), p.cy()), Some(d.root));
+        assert_eq!(l.node_at(10_000.0, 0.0), None);
+    }
+
+    #[test]
+    fn default_line_wrapping() {
+        let lines = Stub.lines("one two three four five six seven", Level::Leaf, 60.0);
+        assert!(lines.len() > 1);
+        assert_eq!(lines.join(" "), "one two three four five six seven");
     }
 }

@@ -40,7 +40,10 @@ pub enum Action {
     SaveAs(String),
     Open(String),
     Export(ExportFormat),
+    Print,
     NewMap { force: bool },
+    NewWindow(Option<String>),
+    QuitApp,
     ToggleOutline,
     SetLayout(crate::doc::LayoutKind),
     SetColor(Option<u8>),
@@ -59,12 +62,33 @@ pub enum PaletteKind {
     OpenRecent,
     SaveAs,
     Open,
+    NewMap,
+    LinkTo,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Markdown,
     Opml,
+    Svg,
+    Png,
+    Pdf,
+}
+
+impl ExportFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            ExportFormat::Markdown => "md",
+            ExportFormat::Opml => "opml",
+            ExportFormat::Svg => "svg",
+            ExportFormat::Png => "png",
+            ExportFormat::Pdf => "pdf",
+        }
+    }
+    /// Formats drawn from the diagram rather than the outline.
+    pub fn is_visual(self) -> bool {
+        matches!(self, ExportFormat::Svg | ExportFormat::Png | ExportFormat::Pdf)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +165,9 @@ pub static EXPORT_MENU: Menu = Menu {
     groups: &[Group {
         name: "Export next to the map file",
         items: &[
+            Item { key: "p", label: "PNG image", target: act!(Action::Export(ExportFormat::Png)) },
+            Item { key: "s", label: "SVG drawing", target: act!(Action::Export(ExportFormat::Svg)) },
+            Item { key: "d", label: "PDF", target: act!(Action::Export(ExportFormat::Pdf)) },
             Item { key: "m", label: "Markdown outline", target: act!(Action::Export(ExportFormat::Markdown)) },
             Item { key: "o", label: "OPML", target: act!(Action::Export(ExportFormat::Opml)) },
         ],
@@ -149,14 +176,26 @@ pub static EXPORT_MENU: Menu = Menu {
 
 pub static LAYOUT_MENU: Menu = Menu {
     id: "l",
-    title: "Layout",
-    groups: &[Group {
-        name: "Layout",
-        items: &[
-            Item { key: "b", label: "Balanced", target: act!(Action::SetLayout(LayoutKind::Balanced)) },
-            Item { key: "r", label: "Right tree", target: act!(Action::SetLayout(LayoutKind::RightTree)) },
-        ],
-    }],
+    title: "Draw this map as",
+    groups: &[
+        Group {
+            name: "Trees",
+            items: &[
+                Item { key: "b", label: "Mind map", target: act!(Action::SetLayout(LayoutKind::Balanced)) },
+                Item { key: "r", label: "Logic chart", target: act!(Action::SetLayout(LayoutKind::RightTree)) },
+                Item { key: "o", label: "Org chart", target: act!(Action::SetLayout(LayoutKind::OrgChart)) },
+            ],
+        },
+        Group {
+            name: "Diagrams",
+            items: &[
+                Item { key: "t", label: "Timeline", target: act!(Action::SetLayout(LayoutKind::Timeline)) },
+                Item { key: "f", label: "Fishbone", target: act!(Action::SetLayout(LayoutKind::Fishbone)) },
+                Item { key: "k", label: "Board", target: act!(Action::SetLayout(LayoutKind::Board)) },
+                Item { key: "x", label: "Matrix", target: act!(Action::SetLayout(LayoutKind::Matrix)) },
+            ],
+        },
+    ],
 };
 
 pub static LEADER: Menu = Menu {
@@ -170,6 +209,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "s", label: "Add sibling", target: act!(Action::AddSibling { after: true }) },
                 Item { key: "r", label: "Rename", target: act!(Action::EditEnd) },
                 Item { key: "t", label: "Edit note", target: act!(Action::EditNote) },
+                Item { key: "L", label: "Link to…", target: act!(Action::OpenPalette(PaletteKind::LinkTo)) },
                 Item { key: "d", label: "Delete", target: act!(Action::Cut) },
             ],
         },
@@ -187,7 +227,7 @@ pub static LEADER: Menu = Menu {
             items: &[
                 Item { key: "z", label: "Zoom to fit", target: act!(Action::ZoomFit) },
                 Item { key: "o", label: "Outline view", target: act!(Action::ToggleOutline) },
-                Item { key: "l", label: "Layout…", target: Target::Sub(&LAYOUT_MENU) },
+                Item { key: "l", label: "Map type…", target: Target::Sub(&LAYOUT_MENU) },
                 Item { key: "/", label: "Search all text", target: act!(Action::OpenPalette(PaletteKind::FullText)) },
             ],
         },
@@ -196,8 +236,10 @@ pub static LEADER: Menu = Menu {
             items: &[
                 Item { key: "w", label: "Save", target: act!(Action::Save) },
                 Item { key: "e", label: "Export…", target: Target::Sub(&EXPORT_MENU) },
-                Item { key: "n", label: "New map", target: act!(Action::NewMap { force: false }) },
+                Item { key: "n", label: "New map…", target: act!(Action::NewMap { force: false }) },
+                Item { key: "N", label: "New window", target: act!(Action::NewWindow(None)) },
                 Item { key: "p", label: "Open recent…", target: act!(Action::OpenPalette(PaletteKind::OpenRecent)) },
+                Item { key: "P", label: "Print…", target: act!(Action::Print) },
             ],
         },
         Group {
@@ -269,7 +311,12 @@ pub static NORMAL: &[(&str, &str, fn() -> Action)] = &[
     ("?", "All keys", || Action::Help),
     ("cmd-s", "", || Action::Save),
     ("ctrl-s", "", || Action::Save),
-    ("cmd-q", "", || Action::Quit { force: false }),
+    ("cmd-q", "", || Action::QuitApp),
+    ("ctrl-q", "", || Action::QuitApp),
+    ("cmd-n", "", || Action::NewWindow(None)),
+    ("ctrl-n", "", || Action::NewWindow(None)),
+    ("cmd-p", "", || Action::Print),
+    ("ctrl-p", "", || Action::Print),
 ];
 
 #[derive(Default, Debug)]
@@ -373,9 +420,15 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "saveas", detail: "Save to a new path", keys: ":saveas path", action: || Action::OpenPalette(PaletteKind::SaveAs) },
     Command { name: "edit", detail: "Open a .mind file by path", keys: ":e path", action: || Action::OpenPalette(PaletteKind::Open) },
     Command { name: "open-recent", detail: "Pick from recently opened maps", keys: "Space p", action: || Action::OpenPalette(PaletteKind::OpenRecent) },
-    Command { name: "new", detail: "Start an empty map", keys: "Space n", action: || Action::NewMap { force: false } },
+    Command { name: "new", detail: "Start a new map from a template", keys: "Space n", action: || Action::NewMap { force: false } },
+    Command { name: "window", detail: "Open a new window", keys: "Cmd+N", action: || Action::NewWindow(None) },
     Command { name: "reload", detail: "Discard changes and reload from disk", keys: ":e!", action: || Action::Reload },
-    Command { name: "quit", detail: "Close the window", keys: ":q", action: || Action::Quit { force: false } },
+    Command { name: "quit", detail: "Close this window", keys: ":q", action: || Action::Quit { force: false } },
+    Command { name: "quit-all", detail: "Save every map and quit", keys: "Cmd+Q", action: || Action::QuitApp },
+    Command { name: "export png", detail: "Render the diagram to a PNG image at 2x", keys: "Space e p", action: || Action::Export(ExportFormat::Png) },
+    Command { name: "export svg", detail: "Write the diagram as an SVG drawing", keys: "Space e s", action: || Action::Export(ExportFormat::Svg) },
+    Command { name: "export pdf", detail: "Write the diagram as a one-page PDF", keys: "Space e d", action: || Action::Export(ExportFormat::Pdf) },
+    Command { name: "print", detail: "Open the diagram as a PDF in your viewer to print", keys: "Space P", action: || Action::Print },
     Command { name: "export markdown", detail: "Write the map as an indented Markdown outline", keys: "Space e m", action: || Action::Export(ExportFormat::Markdown) },
     Command { name: "export opml", detail: "Write the map as OPML for other outliners", keys: "Space e o", action: || Action::Export(ExportFormat::Opml) },
     Command { name: "find", detail: "Jump to a node by name", keys: "/", action: || Action::OpenPalette(PaletteKind::FindNode) },
@@ -386,13 +439,19 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "note", detail: "Edit the selected node's note", keys: "Space t", action: || Action::EditNote },
     Command { name: "delete", detail: "Cut the selected node and its branch", keys: "dd", action: || Action::Cut },
     Command { name: "move-to", detail: "Move the selected branch under another node", keys: "Space m", action: || Action::OpenPalette(PaletteKind::MoveTo) },
+    Command { name: "link", detail: "Draw a relationship to another node, or remove one", keys: "Space L", action: || Action::OpenPalette(PaletteKind::LinkTo) },
     Command { name: "undo", detail: "Undo the last change", keys: "u", action: || Action::Undo },
     Command { name: "redo", detail: "Redo", keys: "Ctrl+r", action: || Action::Redo },
     Command { name: "expand-all", detail: "Unfold every branch", keys: "zR", action: || Action::UnfoldAll },
     Command { name: "fold-all", detail: "Fold every branch", keys: "zM", action: || Action::FoldAll },
     Command { name: "fold-others", detail: "Fold everything except the selected path", keys: "Space F", action: || Action::FoldOthers },
-    Command { name: "layout balanced", detail: "Branches on both sides of the root", keys: "Space l b", action: || Action::SetLayout(LayoutKind::Balanced) },
-    Command { name: "layout right", detail: "All branches to the right of the root", keys: "Space l r", action: || Action::SetLayout(LayoutKind::RightTree) },
+    Command { name: "type mind-map", detail: "Branches on both sides of the root", keys: "Space l b", action: || Action::SetLayout(LayoutKind::Balanced) },
+    Command { name: "type logic-chart", detail: "Everything flows to the right", keys: "Space l r", action: || Action::SetLayout(LayoutKind::RightTree) },
+    Command { name: "type org-chart", detail: "Top-down tree of boxes", keys: "Space l o", action: || Action::SetLayout(LayoutKind::OrgChart) },
+    Command { name: "type timeline", detail: "Top-level nodes are events along an axis", keys: "Space l t", action: || Action::SetLayout(LayoutKind::Timeline) },
+    Command { name: "type fishbone", detail: "Root is the effect, branches are cause categories", keys: "Space l f", action: || Action::SetLayout(LayoutKind::Fishbone) },
+    Command { name: "type board", detail: "Top-level nodes are columns of cards", keys: "Space l k", action: || Action::SetLayout(LayoutKind::Board) },
+    Command { name: "type matrix", detail: "Top-level nodes are cells in a grid", keys: "Space l x", action: || Action::SetLayout(LayoutKind::Matrix) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
     Command { name: "zoom fit", detail: "Fit the whole map in the window", keys: "=", action: || Action::ZoomFit },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
@@ -414,19 +473,26 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("wq" | "x", true) => Action::SaveQuit,
         ("e" | "edit" | "o" | "open", false) => Action::Open(arg.to_string()),
         ("e!", true) => Action::Reload,
+        ("win" | "window", true) => Action::NewWindow(None),
+        ("win" | "window", false) => Action::NewWindow(Some(arg.to_string())),
+        ("qa" | "qall", true) => Action::QuitApp,
         ("new" | "enew", true) => Action::NewMap { force: false },
         ("new!" | "enew!", true) => Action::NewMap { force: true },
         _ => return None,
     })
 }
 
-/// Text editing inside Insert mode.
+/// Text editing inside Insert mode and the palette. Typed characters arrive
+/// through `insert` (from the platform input method, so IME composition and
+/// dead keys work); `key` handles only editing commands.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextEdit {
     pub text: String,
     /// Byte offset, always on a char boundary.
     pub cursor: usize,
     pub multiline: bool,
+    /// Text being composed by an input method (byte range), shown underlined.
+    pub marked: Option<std::ops::Range<usize>>,
 }
 
 pub enum EditOutcome {
@@ -438,12 +504,13 @@ pub enum EditOutcome {
     CommitChild,
     /// Escape: commit and return to Normal.
     Commit,
+    /// Not an editing key: let the platform turn it into text.
     Ignored,
 }
 
 impl TextEdit {
     pub fn new(text: &str, at_end: bool, multiline: bool) -> Self {
-        TextEdit { text: text.to_string(), cursor: if at_end { text.len() } else { 0 }, multiline }
+        TextEdit { text: text.to_string(), cursor: if at_end { text.len() } else { 0 }, multiline, marked: None }
     }
 
     fn prev(&self) -> usize {
@@ -468,13 +535,46 @@ impl TextEdit {
         self.cursor + skip_ws + w
     }
 
+    /// Insert at the cursor (replacing any composition in progress).
     pub fn insert(&mut self, s: &str) {
-        self.text.insert_str(self.cursor, s);
-        self.cursor += s.len();
+        let range = self.marked.take().unwrap_or(self.cursor..self.cursor);
+        self.replace(range, s, false);
     }
 
-    /// `key` is a normalized token; `typed` is the character it produces, if any.
-    pub fn key(&mut self, key: &str, typed: Option<&str>) -> EditOutcome {
+    /// Replace a byte range; with `mark`, the new text becomes the composition.
+    pub fn replace(&mut self, range: std::ops::Range<usize>, s: &str, mark: bool) {
+        let s: String = if self.multiline { s.to_string() } else { s.replace(['\n', '\r'], " ") };
+        let start = range.start.min(self.text.len());
+        let end = range.end.clamp(start, self.text.len());
+        self.text.replace_range(start..end, &s);
+        self.cursor = start + s.len();
+        self.marked = if mark && !s.is_empty() { Some(start..start + s.len()) } else { None };
+    }
+
+    // UTF-16 offsets, which is what platform input methods speak.
+    pub fn to_utf16(&self, byte: usize) -> usize {
+        self.text[..byte.min(self.text.len())].encode_utf16().count()
+    }
+    pub fn from_utf16(&self, u: usize) -> usize {
+        let mut count = 0;
+        for (i, ch) in self.text.char_indices() {
+            if count >= u {
+                return i;
+            }
+            count += ch.len_utf16();
+        }
+        self.text.len()
+    }
+    pub fn range_from_utf16(&self, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.from_utf16(r.start)..self.from_utf16(r.end)
+    }
+    pub fn range_to_utf16(&self, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.to_utf16(r.start)..self.to_utf16(r.end)
+    }
+
+    /// `key` is a normalized token.
+    pub fn key(&mut self, key: &str) -> EditOutcome {
+        self.marked = None;
         match key {
             "escape" => return EditOutcome::Commit,
             "enter" if self.multiline => {
@@ -483,9 +583,9 @@ impl TextEdit {
             }
             "enter" | "shift-enter" => return EditOutcome::CommitSibling,
             "tab" if !self.multiline => return EditOutcome::CommitChild,
-            "backspace" => {
+            "backspace" | "shift-backspace" => {
                 if self.cursor == 0 {
-                    return EditOutcome::Ignored;
+                    return EditOutcome::Moved;
                 }
                 let p = self.prev();
                 self.text.replace_range(p..self.cursor, "");
@@ -514,15 +614,7 @@ impl TextEdit {
             "alt-right" | "ctrl-right" => self.cursor = self.word_right(),
             "home" | "cmd-left" | "ctrl-a" => self.cursor = 0,
             "end" | "cmd-right" | "ctrl-e" => self.cursor = self.text.len(),
-            _ => {
-                if let Some(t) = typed {
-                    if !t.chars().any(|c| c.is_control()) {
-                        self.insert(t);
-                        return EditOutcome::Changed;
-                    }
-                }
-                return EditOutcome::Ignored;
-            }
+            _ => return EditOutcome::Ignored,
         }
         EditOutcome::Moved
     }
@@ -597,24 +689,45 @@ mod tests {
     #[test]
     fn text_edit() {
         let mut t = TextEdit::new("Recent files", true, false);
-        assert!(matches!(t.key("x", Some(",")), EditOutcome::Changed));
+        assert!(matches!(t.key("x"), EditOutcome::Ignored), "plain keys are left to the input method");
+        t.insert(",");
         t.insert(" pinned first");
         assert_eq!(t.text, "Recent files, pinned first");
-        t.key("alt-backspace", None);
+        t.key("alt-backspace");
         assert_eq!(t.text, "Recent files, pinned ");
-        t.key("home", None);
-        t.key("delete", None);
+        t.key("home");
+        t.key("delete");
         assert_eq!(t.text, "ecent files, pinned ");
-        t.key("end", None);
-        t.key("backspace", None);
+        t.key("end");
+        t.key("backspace");
         assert_eq!(t.text, "ecent files, pinned");
         // multibyte safety
         let mut u = TextEdit::new("café", true, false);
-        u.key("backspace", None);
+        u.key("backspace");
         assert_eq!(u.text, "caf");
-        assert!(matches!(u.key("tab", None), EditOutcome::CommitChild));
+        assert!(matches!(u.key("tab"), EditOutcome::CommitChild));
         let mut n = TextEdit::new("a", true, true);
-        n.key("enter", None);
+        n.key("enter");
         assert_eq!(n.text, "a\n");
+    }
+
+    #[test]
+    fn composition_and_utf16() {
+        // Typing é with a dead key: the accent is composed first, then replaced.
+        let mut t = TextEdit::new("caf", true, false);
+        let at = t.cursor;
+        t.replace(at..at, "´", true);
+        assert_eq!(t.marked, Some(3..5));
+        t.insert("é");
+        assert_eq!(t.text, "café");
+        assert_eq!(t.marked, None);
+        // UTF-16 offsets around a character outside the BMP
+        let t = TextEdit::new("a😀b", true, false);
+        assert_eq!(t.to_utf16(t.text.len()), 4);
+        assert_eq!(t.from_utf16(3), "a😀".len());
+        // pasted newlines become spaces in single-line text
+        let mut s = TextEdit::new("", true, false);
+        s.insert("two\nlines");
+        assert_eq!(s.text, "two lines");
     }
 }

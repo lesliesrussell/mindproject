@@ -43,12 +43,57 @@ pub struct Node {
     pub children: Vec<NodeId>,
 }
 
+/// What kind of diagram a map is drawn as. The tree is the same; only the
+/// layout and node styling change, so a map can switch kinds at any time.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutKind {
+    /// Mind map: branches on both sides of the root.
     #[default]
     Balanced,
+    /// Logic chart: everything flows to the right.
     RightTree,
+    /// Org chart: top-down tree with boxed nodes.
+    OrgChart,
+    /// Timeline: top-level nodes are events along an axis.
+    Timeline,
+    /// Fishbone (Ishikawa): the root is the effect, top-level nodes are cause categories.
+    Fishbone,
+    /// Board: top-level nodes are columns, their children are cards.
+    Board,
+    /// Matrix: top-level nodes are cells in a grid (SWOT, 2x2).
+    Matrix,
+}
+
+impl LayoutKind {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const ALL: [LayoutKind; 7] = [
+        LayoutKind::Balanced,
+        LayoutKind::RightTree,
+        LayoutKind::OrgChart,
+        LayoutKind::Timeline,
+        LayoutKind::Fishbone,
+        LayoutKind::Board,
+        LayoutKind::Matrix,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            LayoutKind::Balanced => "Mind map",
+            LayoutKind::RightTree => "Logic chart",
+            LayoutKind::OrgChart => "Org chart",
+            LayoutKind::Timeline => "Timeline",
+            LayoutKind::Fishbone => "Fishbone",
+            LayoutKind::Board => "Board",
+            LayoutKind::Matrix => "Matrix",
+        }
+    }
+}
+
+/// A relationship drawn between two nodes anywhere in the tree (concept-map style).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub from: NodeId,
+    pub to: NodeId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +102,7 @@ pub struct Doc {
     next: u32,
     pub root: NodeId,
     pub layout: LayoutKind,
+    pub links: Vec<Link>,
 }
 
 /// A detached subtree, used for yank/paste.
@@ -75,7 +121,7 @@ fn new_uid() -> String {
 
 impl Doc {
     pub fn new(root_text: &str) -> Self {
-        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: LayoutKind::Balanced };
+        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: LayoutKind::Balanced, links: vec![] };
         doc.root = doc.alloc(root_text, None);
         doc
     }
@@ -207,6 +253,7 @@ impl Doc {
         let idx = self.index_in_parent(id).unwrap();
         self.get_mut(parent).children.remove(idx);
         self.drop_subtree(id);
+        self.links.retain(|l| self.nodes.contains_key(&l.from) && self.nodes.contains_key(&l.to));
         let siblings = &self.get(parent).children;
         Some(if siblings.is_empty() {
             parent
@@ -271,6 +318,19 @@ impl Doc {
         true
     }
 
+    /// Add a relationship, or remove it if it already exists. Returns true if added.
+    pub fn toggle_link(&mut self, from: NodeId, to: NodeId) -> bool {
+        if from == to {
+            return false;
+        }
+        if let Some(i) = self.links.iter().position(|l| (l.from == from && l.to == to) || (l.from == to && l.to == from)) {
+            self.links.remove(i);
+            return false;
+        }
+        self.links.push(Link { from, to });
+        true
+    }
+
     pub fn set_fold_all(&mut self, folded: bool) {
         let root = self.root;
         for n in self.nodes.values_mut() {
@@ -324,7 +384,13 @@ impl Doc {
     // ---- serialization ---------------------------------------------------
 
     pub fn to_json(&self) -> String {
-        let file = FileDoc { format: FORMAT.into(), layout: self.layout, root: self.to_file_node(self.root) };
+        let links = self
+            .links
+            .iter()
+            .filter(|l| self.contains(l.from) && self.contains(l.to))
+            .map(|l| FileLink { from: self.get(l.from).uid.clone(), to: self.get(l.to).uid.clone() })
+            .collect();
+        let file = FileDoc { format: FORMAT.into(), layout: self.layout, root: self.to_file_node(self.root), links };
         let mut s = serde_json::to_string_pretty(&file).expect("serializable");
         s.push('\n');
         s
@@ -347,9 +413,18 @@ impl Doc {
         if !file.format.starts_with("mindproject/") {
             bail!("unknown format \"{}\" (expected \"{FORMAT}\")", file.format);
         }
-        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: file.layout };
+        let mut doc = Doc { nodes: HashMap::new(), next: 0, root: NodeId(0), layout: file.layout, links: vec![] };
         doc.root = doc.load_node(&file.root, None);
         doc.get_mut(doc.root).folded = false;
+        let by_uid: HashMap<String, NodeId> = doc.nodes.iter().map(|(id, n)| (n.uid.clone(), *id)).collect();
+        for l in &file.links {
+            // Links to ids that no longer exist are dropped rather than failing the load.
+            if let (Some(a), Some(b)) = (by_uid.get(&l.from), by_uid.get(&l.to)) {
+                if a != b {
+                    doc.links.push(Link { from: *a, to: *b });
+                }
+            }
+        }
         Ok(doc)
     }
 
@@ -405,6 +480,14 @@ struct FileDoc {
     #[serde(default)]
     layout: LayoutKind,
     root: FileNode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<FileLink>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileLink {
+    from: String,
+    to: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -504,6 +587,24 @@ mod tests {
         let e = Doc::from_json(&json).unwrap();
         assert_eq!(e.to_json(), json);
         assert!(!json.contains("\"folded\": false"), "defaults are omitted");
+    }
+
+    #[test]
+    fn links_roundtrip_and_follow_deletes() {
+        let (mut d, a, b, a1) = sample();
+        assert!(d.toggle_link(a1, b));
+        assert!(!d.toggle_link(b, a1), "toggling again removes it");
+        d.toggle_link(a1, b);
+        d.layout = LayoutKind::Fishbone;
+        let e = Doc::from_json(&d.to_json()).unwrap();
+        assert_eq!(e.links.len(), 1);
+        assert_eq!(e.layout, LayoutKind::Fishbone);
+        assert!(d.to_json().contains("\"layout\": \"fishbone\""));
+        d.delete(a);
+        assert!(d.links.is_empty(), "links to deleted nodes go away");
+        // unknown ids in a hand-edited file are ignored
+        let j = r#"{"format":"mindproject/1","root":{"id":"r","text":"x"},"links":[{"from":"r","to":"nope"}]}"#;
+        assert!(Doc::from_json(j).unwrap().links.is_empty());
     }
 
     #[test]

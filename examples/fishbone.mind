@@ -1,0 +1,62 @@
+{
+  "format": "mindproject/1",
+  "layout": "fishbone",
+  "root": {
+    "id": "05133887",
+    "text": "Export differs from the screen",
+    "children": [
+      {
+        "id": "42829839",
+        "text": "Fonts",
+        "children": [
+          {
+            "id": "c464ce0f",
+            "text": "Variable font has one weight"
+          },
+          {
+            "id": "8e7d96ca",
+            "text": "Fallback font in the PDF"
+          }
+        ]
+      },
+      {
+        "id": "71009d86",
+        "text": "Measurement",
+        "children": [
+          {
+            "id": "ba6744f5",
+            "text": "Wrap width rounding"
+          },
+          {
+            "id": "2559345f",
+            "text": "Line height vs baseline"
+          }
+        ]
+      },
+      {
+        "id": "cbb4be2d",
+        "text": "Rendering",
+        "children": [
+          {
+            "id": "f3845eb0",
+            "text": "Stroke width at zoom"
+          },
+          {
+            "id": "cb79ab6c",
+            "text": "Curve control points"
+          }
+        ]
+      },
+      {
+        "id": "dc756381",
+        "text": "Process",
+        "children": [
+          {
+            "id": "dba4e825",
+            "text": "No visual check before release"
+          }
+        ]
+      }
+    ]
+  }
+}

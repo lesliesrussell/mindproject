@@ -1,0 +1,70 @@
+{
+  "format": "mindproject/1",
+  "layout": "board",
+  "root": {
+    "id": "d081e06a",
+    "text": "v0.2 work",
+    "children": [
+      {
+        "id": "74d247ea",
+        "text": "To do",
+        "children": [
+          {
+            "id": "2c90be61",
+            "text": "Recover untitled maps on quit"
+          },
+          {
+            "id": "91aa1a5f",
+            "text": "Write README for diagram types"
+          }
+        ]
+      },
+      {
+        "id": "76c2f2c0",
+        "text": "In progress",
+        "children": [
+          {
+            "id": "a7cceede",
+            "text": "Mouse drag and drop",
+            "children": [
+              {
+                "id": "b065ffbc",
+                "text": "Insertion marker"
+              },
+              {
+                "id": "35e8e73f",
+                "text": "Drop into own branch is refused"
+              }
+            ]
+          },
+          {
+            "id": "51a28f61",
+            "text": "Platform text input"
+          }
+        ]
+      },
+      {
+        "id": "78840154",
+        "text": "Done",
+        "children": [
+          {
+            "id": "a26463c0",
+            "text": "Org chart layout"
+          },
+          {
+            "id": "728e123d",
+            "text": "Timeline layout"
+          },
+          {
+            "id": "29d35aa4",
+            "text": "Fishbone layout"
+          },
+          {
+            "id": "f2233781",
+            "text": "SVG, PNG, PDF export"
+          }
+        ]
+      }
+    ]
+  }
+}

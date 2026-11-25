@@ -1,45 +1,24 @@
-//! GPUI rendering of the app state. Everything the keyboard drives arrives at
-//! the bottom edge: status line, then file bar, then the leader panel,
-//! palette or key sheet. The map itself has no chrome.
+//! GPUI rendering of the app state, mouse handling and platform text input.
+//! Everything the keyboard drives arrives at the bottom edge: status line,
+//! then file bar, then the leader panel, palette or key sheet. The diagram
+//! itself has no chrome.
 
-use crate::app::{display_path, App, Mode, Row, Tone};
-use crate::keys::{self, PaletteKind, Target};
-use crate::layout::{Level, Measure, Side, BADGE_W, NOTE_W, PAD_X, RING};
+use crate::app::{display_path, App, DropPos, Mode, Row, Tone, TEMPLATES};
+use crate::export;
+use crate::keys::{self, PaletteKind, Target, TextEdit};
+use crate::layout::{Align, EdgeShape, Flow, FrameKind, Level, Measure, Placed, Side, Style, BADGE_W, NOTE_W, RING};
 use crate::search::NodeHit;
+use crate::theme::*;
 use gpui::{
-    canvas, div, point, prelude::*, px, rgb, rgba, App as GpuiApp, Context, FocusHandle, Font, FontWeight, HighlightStyle, Hsla,
-    KeyDownEvent, Keystroke, PathBuilder, SharedString, StyledText, TextRun, Window, WindowTextSystem,
+    canvas, div, point, prelude::*, px, rgb, rgba, App as GpuiApp, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    Pixels, ScrollWheelEvent, SharedString, StyledText, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
+    WindowTextSystem,
 };
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-// ---- design tokens ----------------------------------------------------------
-
-pub const SANS: &str = "Instrument Sans";
-pub const MONO: &str = "IBM Plex Mono";
-
-const GROUND: u32 = 0xF5F5F2;
-const INK: u32 = 0x1B1D1F;
-const MUTED: u32 = 0x55595F;
-const LINE: u32 = 0xDCDCD6;
-const STATUS_BG: u32 = 0xEAEAE5;
-const WHITE: u32 = 0xFFFFFF;
-const SHEET: u32 = 0x1B1D1F;
-const SHEET_TEXT: u32 = 0xD9DAD6;
-const SHEET_MUTED: u32 = 0xA4A7AB;
-const SHEET_ROW: u32 = 0x2E3135;
-const SHEET_LINE: u32 = 0x34373B;
-const SHEET_MARK: u32 = 0xF2C14E;
-const HIT_BG: u32 = 0xFCE7A8;
-const ERR_BG: u32 = 0xFBE9E1;
-const ERR_LINE: u32 = 0xE8B9A6;
-const ERR_TEXT: u32 = 0x8A2E0B;
-const BLUE: u32 = 0x2B5BA8;
-const ORANGE: u32 = 0xB4540E;
-const TEAL: u32 = 0x1C7266;
-const PURPLE: u32 = 0x6A47A3;
-const BRANCH: [u32; 6] = [BLUE, ORANGE, TEAL, PURPLE, 0x9A3D7A, 0x5B6B1E];
 
 const STATUS_H: f32 = 28.0;
 const BAR_H: f32 = 34.0;
@@ -64,21 +43,20 @@ fn level_weight(l: Level) -> FontWeight {
 
 // ---- text measurement ---------------------------------------------------------
 
-struct GpuiMeasure {
+pub struct GpuiMeasure {
     ts: Arc<WindowTextSystem>,
+}
+
+impl GpuiMeasure {
+    fn shape(&self, text: &str, level: Level, max_width: f32) -> Option<Vec<gpui::WrappedLine>> {
+        let run = TextRun { len: text.len(), font: font(SANS, level_weight(level)), color: c(INK), background_color: None, underline: None, strikethrough: None };
+        self.ts.shape_text(SharedString::from(text.to_string()), px(level.font_size()), &[run], Some(px(max_width)), None).ok().map(|v| v.into_iter().collect())
+    }
 }
 
 impl Measure for GpuiMeasure {
     fn measure(&self, text: &str, level: Level, max_width: f32) -> (f32, usize) {
-        let run = TextRun {
-            len: text.len(),
-            font: font(SANS, level_weight(level)),
-            color: c(INK),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let Ok(lines) = self.ts.shape_text(SharedString::from(text.to_string()), px(level.font_size()), &[run], Some(px(max_width)), None) else {
+        let Some(lines) = self.shape(text, level, max_width) else {
             return (max_width, 1);
         };
         let mut count = 0;
@@ -91,8 +69,7 @@ impl Measure for GpuiMeasure {
                 w = w.max(total);
                 continue;
             }
-            // Widest wrapped line: distance between successive wrap points, so a
-            // wrapped label hugs its text instead of the full wrap width.
+            // Widest wrapped line, so a wrapped label hugs its text.
             let runs = &l.unwrapped_layout.runs;
             let mut start = 0.0_f32;
             for b in l.wrap_boundaries() {
@@ -102,25 +79,43 @@ impl Measure for GpuiMeasure {
             }
             w = w.max(total - start);
         }
-        let w = (w + 2.0).min(max_width);
-        (w, count.max(1))
+        ((w + 2.0).min(max_width), count.max(1))
+    }
+
+    /// Exact wrapped lines from GPUI's wrapper (for export).
+    fn lines(&self, text: &str, level: Level, max_width: f32) -> Vec<String> {
+        let Some(lines) = self.shape(text, level, max_width) else {
+            return vec![text.to_string()];
+        };
+        let mut out = vec![];
+        for l in lines.iter() {
+            let runs = &l.unwrapped_layout.runs;
+            let src = l.text.to_string();
+            let mut start = 0;
+            for b in l.wrap_boundaries() {
+                let idx = runs.get(b.run_ix).and_then(|r| r.glyphs.get(b.glyph_ix)).map(|g| g.index).unwrap_or(src.len());
+                out.push(src[start..idx].trim_end().to_string());
+                start = idx;
+            }
+            out.push(src[start..].trim_end().to_string());
+        }
+        out
     }
 }
 
 // ---- key normalization ----------------------------------------------------------
 
-/// Turn a GPUI keystroke into the token the keymap uses, plus the text it types.
-pub fn normalize(ks: &Keystroke) -> (String, Option<String>) {
+/// Turn a GPUI keystroke into the token the keymap uses.
+pub fn normalize(ks: &Keystroke) -> String {
     let m = &ks.modifiers;
-    let typed = ks.key_char.clone();
     let named = matches!(
         ks.key.as_str(),
         "enter" | "tab" | "escape" | "backspace" | "delete" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "space"
     ) || (ks.key.len() > 1 && ks.key.starts_with('f'));
     if !m.control && !m.alt && !m.platform && !named {
-        if let Some(t) = &typed {
+        if let Some(t) = &ks.key_char {
             if t.chars().count() == 1 {
-                return (t.clone(), typed);
+                return t.clone();
             }
         }
     }
@@ -138,10 +133,7 @@ pub fn normalize(ks: &Keystroke) -> (String, Option<String>) {
         s.push_str("shift-");
     }
     s.push_str(&ks.key);
-    if s == "space" {
-        return (s, Some(" ".into()));
-    }
-    (s, typed)
+    s
 }
 
 fn key_label(k: &str) -> String {
@@ -173,14 +165,63 @@ fn key_label(k: &str) -> String {
         .join("")
 }
 
+// ---- windows ------------------------------------------------------------------------
+
+/// Open a window on `path` (or an untitled map; `pick_template` shows the
+/// New map list first).
+pub fn open_map_window(cx: &mut GpuiApp, path: Option<PathBuf>, pick_template: bool) {
+    let mut app = App::new(crate::app::default_config_dir());
+    if let Some(p) = &path {
+        app.open_initial(p);
+    } else if pick_template {
+        app.apply(keys::Action::NewMap { force: true });
+    }
+    let (w, h) = std::env::var("MIND_WINDOW")
+        .ok()
+        .and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((1280.0, 800.0));
+    let bounds = Bounds::centered(None, gpui::size(px(w), px(h)), cx);
+    let _ = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions { title: Some("mind".into()), ..Default::default() }),
+            window_min_size: Some(gpui::size(px(640.), px(420.))),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| MindView::new(app, window, cx)),
+    );
+}
+
 // ---- the view -------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum DragKind {
+    Pan,
+    Node(crate::doc::NodeId),
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    kind: DragKind,
+    start: (f32, f32),
+    last: (f32, f32),
+    active: bool,
+    target: Option<(crate::doc::NodeId, DropPos)>,
+}
 
 pub struct MindView {
     pub app: App,
     focus: FocusHandle,
     title: String,
     outline_scroll: f32,
-    viewport_h: f32,
+    viewport: (f32, f32),
+    drag: Option<Drag>,
+    /// Screen rect of the active text field, for the input method's popup.
+    text_rect: Bounds<Pixels>,
+    _quit_sub: gpui::Subscription,
 }
 
 impl MindView {
@@ -196,31 +237,194 @@ impl MindView {
             })
             .unwrap_or(true)
         });
+        let quit_sub = cx.on_app_quit(|this: &mut MindView, _cx| {
+            this.app.save_for_quit();
+            async {}
+        });
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            if this.update(cx, |v, cx| {
-                v.app.tick(Instant::now());
-                cx.notify();
-            })
-            .is_err()
+            if this
+                .update(cx, |v, cx| {
+                    v.app.tick(Instant::now());
+                    cx.notify();
+                })
+                .is_err()
             {
                 break;
             }
         })
         .detach();
-        MindView { app, focus, title: String::new(), outline_scroll: 0.0, viewport_h: 800.0 }
+        MindView {
+            app,
+            focus,
+            title: String::new(),
+            outline_scroll: 0.0,
+            viewport: (1280.0, 800.0),
+            drag: None,
+            text_rect: Bounds::default(),
+            _quit_sub: quit_sub,
+        }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let (tok, typed) = normalize(&ev.keystroke);
+    /// Apply requests the app made that need the window or the platform.
+    fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.app.new_window.take() {
+            let pick = p.is_none();
+            cx.defer(move |cx| open_map_window(cx, p, pick));
+        }
+        if self.app.quit_app {
+            self.app.quit_app = false;
+            cx.quit();
+        } else if self.app.quit {
+            window.remove_window();
+        }
+        cx.notify();
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let tok = normalize(&ev.keystroke);
+        if std::env::var_os("MIND_DEBUG_KEYS").is_some() {
+            eprintln!("key {:?} char {:?} mods {:?} -> {tok:?}", ev.keystroke.key, ev.keystroke.key_char, ev.keystroke.modifiers);
+        }
         if matches!(tok.as_str(), "shift" | "control" | "alt" | "platform" | "function" | "capslock") {
             return;
         }
-        self.app.key(&tok, typed.as_deref());
-        if self.app.quit || (tok == "cmd-w" && self.app.prepare_close()) {
-            cx.quit();
+        if tok == "cmd-w" {
+            if self.app.prepare_close() {
+                window.remove_window();
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
-        cx.stop_propagation();
+        // Keys the app does not use in a text field go on to the platform
+        // input method, which turns them into text (including IME and dead keys).
+        if self.app.key(&tok) {
+            cx.stop_propagation();
+        }
+        self.after_change(window, cx);
+    }
+
+    fn to_map(&self, sx: f32, sy: f32) -> (f32, f32) {
+        let (vw, vh) = (self.viewport.0, self.viewport.1 - STATUS_H);
+        let z = self.app.zoom;
+        ((sx - vw / 2.0) / z + self.app.camera.0, (sy - vh / 2.0) / z + self.app.camera.1)
+    }
+
+    fn badge_hit(&self, p: &Placed, mx: f32) -> bool {
+        let n = self.app.doc.get(p.id);
+        if !n.folded || n.children.is_empty() {
+            return false;
+        }
+        if p.badge_before {
+            mx <= p.x + BADGE_W + 8.0
+        } else {
+            mx >= p.x + p.w - BADGE_W - 8.0 - if n.note.is_empty() { 0.0 } else { NOTE_W }
+        }
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (sx, sy): (f32, f32) = (ev.position.x.into(), ev.position.y.into());
+        if self.app.outline {
+            return;
+        }
+        let (mx, my) = self.to_map(sx, sy);
+        let hit = self.app.layout.node_at(mx, my);
+        let on_badge = hit.and_then(|id| self.app.layout.get(id)).map(|p| self.badge_hit(p, mx)).unwrap_or(false);
+        self.app.click(hit, ev.click_count, on_badge);
+        let kind = match hit {
+            Some(id) if ev.button == MouseButton::Left && !self.app.doc.is_root(id) && ev.click_count == 1 && !on_badge && self.app.mode == Mode::Normal => {
+                DragKind::Node(id)
+            }
+            _ => DragKind::Pan,
+        };
+        self.drag = Some(Drag { kind, start: (sx, sy), last: (sx, sy), active: false, target: None });
+        self.focus.focus(window);
+        self.after_change(window, cx);
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut d) = self.drag else { return };
+        if ev.pressed_button.is_none() {
+            self.drag = None;
+            cx.notify();
+            return;
+        }
+        let (sx, sy): (f32, f32) = (ev.position.x.into(), ev.position.y.into());
+        if !d.active && ((sx - d.start.0).powi(2) + (sy - d.start.1).powi(2)).sqrt() > 4.0 {
+            d.active = true;
+        }
+        if d.active {
+            match d.kind {
+                DragKind::Pan => {
+                    let z = self.app.zoom;
+                    self.app.camera.0 -= (sx - d.last.0) / z;
+                    self.app.camera.1 -= (sy - d.last.1) / z;
+                    self.app.follow = false;
+                }
+                DragKind::Node(dragged) => {
+                    let (mx, my) = self.to_map(sx, sy);
+                    d.target = self.drop_target(dragged, mx, my);
+                }
+            }
+        }
+        d.last = (sx, sy);
+        self.drag = Some(d);
+        cx.notify();
+    }
+
+    fn drop_target(&self, dragged: crate::doc::NodeId, mx: f32, my: f32) -> Option<(crate::doc::NodeId, DropPos)> {
+        let lay = &self.app.layout;
+        let t = lay.nodes.iter().rev().find(|n| n.id != dragged && n.contains(mx, my))?;
+        if self.app.doc.is_root(t.id) {
+            return Some((t.id, DropPos::Child));
+        }
+        // The axis its siblings lie along decides before/after.
+        let parent = self.app.doc.get(t.id).parent?;
+        let horizontal = lay.get(parent).map(|p| p.flow == Flow::Down && p.side != Side::Root || p.flow == Flow::Down && !matches!(self.app.doc.layout, crate::doc::LayoutKind::Balanced | crate::doc::LayoutKind::RightTree)).unwrap_or(false);
+        let f = if horizontal { (mx - t.x) / t.w } else { (my - t.y) / t.h };
+        let pos = if f < 0.28 {
+            DropPos::Before
+        } else if f > 0.72 {
+            DropPos::After
+        } else {
+            DropPos::Child
+        };
+        Some((t.id, pos))
+    }
+
+    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.drag.take() {
+            if let (true, DragKind::Node(dragged), Some((target, pos))) = (d.active, d.kind, d.target) {
+                self.app.drop_node(dragged, target, pos);
+            }
+        }
+        self.after_change(window, cx);
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let delta = ev.delta.pixel_delta(px(20.));
+        let (dx, dy): (f32, f32) = (delta.x.into(), delta.y.into());
+        if self.app.outline {
+            self.outline_scroll = (self.outline_scroll - dy).max(0.0);
+            self.app.follow = false;
+            cx.notify();
+            return;
+        }
+        if ev.modifiers.platform || ev.modifiers.control {
+            // Zoom around the pointer.
+            let (sx, sy): (f32, f32) = (ev.position.x.into(), ev.position.y.into());
+            let (mx, my) = self.to_map(sx, sy);
+            let z = (self.app.zoom * (dy * 0.002).exp()).clamp(0.25, 3.0);
+            self.app.zoom = z;
+            let (vw, vh) = (self.viewport.0, self.viewport.1 - STATUS_H);
+            self.app.camera = (mx - (sx - vw / 2.0) / z, my - (sy - vh / 2.0) / z);
+        } else {
+            let z = self.app.zoom;
+            self.app.camera.0 -= dx / z;
+            self.app.camera.1 -= dy / z;
+        }
+        self.app.follow = false;
         cx.notify();
     }
 
@@ -249,7 +453,7 @@ impl MindView {
         let sx1 = (p.x + p.w - app.camera.0) * z + vw / 2.0;
         let sy0 = (p.y - app.camera.1) * z + vh / 2.0;
         let sy1 = (p.y + p.h - app.camera.1) * z + vh / 2.0;
-        if sx0 < margin {
+        if sx1 - sx0 > vw - 2.0 * margin || sx0 < margin {
             app.camera.0 -= (margin - sx0) / z;
         } else if sx1 > vw - margin {
             app.camera.0 += (sx1 - (vw - margin)) / z;
@@ -260,11 +464,123 @@ impl MindView {
             app.camera.1 += (sy1 - (vh - margin - bottom_reserved)) / z;
         }
     }
+
+    /// Render a pending SVG/PNG/PDF export or print job.
+    fn run_visual_job(&mut self, measure: &GpuiMeasure) {
+        let Some(job) = self.app.visual_job.take() else { return };
+        let svg = export::svg(&self.app.doc, &self.app.layout, measure);
+        let bytes = match job.format {
+            keys::ExportFormat::Svg => Ok(svg.into_bytes()),
+            keys::ExportFormat::Png => export::png(&svg),
+            _ => export::pdf(&svg),
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(e) => return self.app.error(format!("Export failed: {e:#}")),
+        };
+        let path = if job.print {
+            let stem = self.app.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into());
+            std::env::temp_dir().join(format!("{stem} (print).pdf"))
+        } else {
+            match self.app.export_path(job.format) {
+                Some(p) => p,
+                None => return,
+            }
+        };
+        if let Err(e) = crate::doc::write_atomic(&path, &bytes) {
+            return self.app.error(format!("Export failed: {e:#}"));
+        }
+        if job.print {
+            let opener = if cfg!(target_os = "macos") {
+                std::process::Command::new("open").arg(&path).spawn()
+            } else if cfg!(target_os = "windows") {
+                std::process::Command::new("cmd").args(["/C", "start", ""]).arg(&path).spawn()
+            } else {
+                std::process::Command::new("xdg-open").arg(&path).spawn()
+            };
+            match opener {
+                Ok(_) => self.app.info("Opened the diagram as a PDF in your viewer. Print from there."),
+                Err(e) => self.app.error(format!("Could not open {}: {e}", display_path(&path))),
+            }
+        } else {
+            self.app.info(format!("Exported to {}", display_path(&path)));
+        }
+    }
 }
 
-fn styled(text: &str, marks: &[usize], base: Hsla, mark: HighlightStyle) -> StyledText {
+// ---- platform text input ------------------------------------------------------------
+
+impl EntityInputHandler for MindView {
+    fn text_for_range(&mut self, range_utf16: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let f = self.app.text_field()?;
+        let r = f.range_from_utf16(&range_utf16);
+        actual.replace(f.range_to_utf16(&r));
+        Some(f.text[r].to_string())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let f = self.app.text_field()?;
+        let c = f.to_utf16(f.cursor);
+        Some(UTF16Selection { range: c..c, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let f = match self.app.mode {
+            Mode::Insert => self.app.edit.as_ref().map(|(_, e)| e),
+            Mode::Palette => self.app.palette.as_ref().map(|p| &p.input),
+            Mode::Normal => None,
+        }?;
+        f.marked.as_ref().map(|r| f.range_to_utf16(r))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.app.text_field() {
+            f.marked = None;
+        }
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.app.text_field() else { return };
+        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).unwrap_or(f.cursor..f.cursor);
+        f.replace(range, text, false);
+        self.app.text_changed();
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        new_selected_utf16: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(f) = self.app.text_field() else { return };
+        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).unwrap_or(f.cursor..f.cursor);
+        f.replace(range.clone(), text, true);
+        if let Some(sel) = new_selected_utf16 {
+            // Offsets are relative to the inserted text.
+            let inserted = TextEdit::new(text, true, f.multiline);
+            f.cursor = range.start + inserted.from_utf16(sel.end);
+        }
+        self.app.text_changed();
+        cx.notify();
+    }
+
+    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        Some(self.text_rect)
+    }
+
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+// ---- rendering helpers --------------------------------------------------------------------
+
+fn styled(text: &str, marks: &[usize], mark: HighlightStyle) -> StyledText {
     let ranges = char_marks_to_byte_ranges(text, marks);
-    let _ = base;
     StyledText::new(SharedString::from(text.to_string())).with_highlights(ranges.into_iter().map(|r| (r, mark)))
 }
 
@@ -285,18 +601,29 @@ fn char_marks_to_byte_ranges(text: &str, marks: &[usize]) -> Vec<Range<usize>> {
     out
 }
 
-fn caret_text(text: &str, cursor: usize) -> (String, Range<usize>) {
-    let mut s = String::with_capacity(text.len() + 3);
-    s.push_str(&text[..cursor]);
-    let start = s.len();
+/// Text with a caret inserted, and the composition underlined.
+fn edit_text(ed: &TextEdit, caret_color: u32, underline_color: u32) -> StyledText {
+    let mut s = String::with_capacity(ed.text.len() + 3);
+    s.push_str(&ed.text[..ed.cursor]);
+    let cs = s.len();
     s.push('|');
-    let end = s.len();
-    s.push_str(&text[cursor..]);
-    (s, start..end)
-}
-
-fn caret_style() -> HighlightStyle {
-    HighlightStyle { color: Some(c(BLUE)), font_weight: Some(FontWeight::BOLD), ..Default::default() }
+    let ce = s.len();
+    s.push_str(&ed.text[ed.cursor..]);
+    let mut hl = vec![(cs..ce, HighlightStyle { color: Some(c(caret_color)), font_weight: Some(FontWeight::BOLD), ..Default::default() })];
+    if let Some(m) = &ed.marked {
+        let shift = |b: usize| if b >= ed.cursor { b + (ce - cs) } else { b };
+        let (a, b) = (shift(m.start), shift(m.end));
+        let underline = HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c(underline_color)), wavy: false }), ..Default::default() };
+        // Split around the caret so ranges do not overlap.
+        if a < cs && b > ce {
+            hl.push((a..cs, underline));
+            hl.push((ce..b, underline));
+        } else if b <= cs || a >= ce {
+            hl.push((a..b, underline));
+        }
+        hl.sort_by_key(|(r, _)| r.start);
+    }
+    StyledText::new(SharedString::from(s)).with_highlights(hl)
 }
 
 fn kc(label: &str) -> gpui::Div {
@@ -316,6 +643,13 @@ fn kc(label: &str) -> gpui::Div {
         .child(label.to_string())
 }
 
+fn key_token(label: &str) -> String {
+    match label {
+        "Esc" => "escape".into(),
+        o => o.to_string(),
+    }
+}
+
 impl Render for MindView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = format!("{} — mind", self.app.title());
@@ -325,10 +659,11 @@ impl Render for MindView {
         }
         let vp = window.viewport_size();
         let (vw, vh): (f32, f32) = (vp.width.into(), vp.height.into());
+        self.viewport = (vw, vh);
         let map_h = vh - STATUS_H;
-        self.viewport_h = vh;
         let measure = GpuiMeasure { ts: window.text_system().clone() };
         self.app.relayout(&measure);
+        self.run_visual_job(&measure);
         self.update_camera(vw, map_h);
 
         let mut root = div()
@@ -342,50 +677,130 @@ impl Render for MindView {
             .font_family(SANS)
             .text_color(c(INK));
 
-        root = if self.app.outline { root.child(self.render_outline(vw, map_h)) } else { root.child(self.render_map(vw, map_h)) };
+        root = if self.app.outline { root.child(self.render_outline(vw, map_h, cx)) } else { root.child(self.render_map(vw, map_h, cx)) };
 
-        // Bottom stack, measured upward from the window's bottom edge.
         let mut bottom = STATUS_H;
-        let bar = self.render_bar(&mut bottom);
-        if let Some(sheet) = self.render_sheet(vw, bottom) {
+        let bar = self.render_bar(&mut bottom, cx);
+        if let Some(sheet) = self.render_sheet(vw, vh, bottom, cx) {
             root = root.child(sheet);
-        } else if let Some(note) = self.render_note(bottom) {
+        } else if let Some(note) = self.render_note(bottom, cx) {
             root = root.child(note);
         }
         if let Some(bar) = bar {
             root = root.child(bar);
         }
-        root.child(self.render_status(vw))
+        root = root.child(self.render_status(vw));
+
+        // Let the platform input method talk to the active text field.
+        if self.app.mode != Mode::Normal {
+            let entity = cx.entity();
+            let focus = self.focus.clone();
+            let r = self.text_rect;
+            root = root.child(
+                canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    let b = if r.size.width > px(0.) { r } else { bounds };
+                    window.handle_input(&focus, ElementInputHandler::new(b, entity), cx);
+                })
+                .absolute()
+                .left_0()
+                .top_0()
+                .size(px(1.)),
+            );
+        }
+        root
     }
 }
 
 impl MindView {
-    fn render_map(&self, vw: f32, vh: f32) -> impl IntoElement {
+    fn render_map(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &self.app;
         let z = app.zoom;
         let cam = app.camera;
         let to_screen = move |x: f32, y: f32| ((x - cam.0) * z + vw / 2.0, (y - cam.1) * z + vh / 2.0);
 
-        let edges: Vec<((f32, f32), (f32, f32), u32, f32)> = app
+        #[derive(Clone)]
+        struct E {
+            pts: Vec<(f32, f32)>,
+            shape: EdgeShape,
+            color: u32,
+            w: f32,
+        }
+        let edges: Vec<E> = app
             .layout
             .edges
             .iter()
-            .map(|e| (to_screen(e.from.0, e.from.1), to_screen(e.to.0, e.to.1), BRANCH[e.color as usize % 6], (e.width * z).max(1.0)))
+            .map(|e| E { pts: e.pts.iter().map(|(x, y)| to_screen(*x, *y)).collect(), shape: e.shape, color: branch(e.color), w: (e.width * z).max(1.0) })
             .collect();
 
-        let mut layer = div().absolute().left_0().top_0().w(px(vw)).h(px(vh)).child(
+        let mut layer = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(px(vw))
+            .h(px(vh))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll));
+
+        // Frames (board columns and cards, matrix cells) sit behind everything.
+        for f in &app.layout.frames {
+            let (sx, sy) = to_screen(f.x, f.y);
+            let mut d = div().absolute().left(px(sx)).top(px(sy)).w(px(f.w * z)).h(px(f.h * z));
+            d = match f.kind {
+                FrameKind::Column => d.bg(c(COLUMN_BG)).rounded(px(6. * z)),
+                FrameKind::Card => d.bg(c(WHITE)).border_1().border_color(c(BOX_LINE)).rounded(px(4. * z)),
+            };
+            layer = layer.child(d);
+        }
+
+        layer = layer.child(
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let ox: f32 = bounds.origin.x.into();
                     let oy: f32 = bounds.origin.y.into();
-                    for ((x1, y1), (x2, y2), color, w) in &edges {
-                        let mut b = PathBuilder::stroke(px(*w));
-                        let mid = (x1 + x2) / 2.0;
-                        b.move_to(point(px(ox + x1), px(oy + y1)));
-                        b.cubic_bezier_to(point(px(ox + x2), px(oy + y2)), point(px(ox + mid), px(oy + y1)), point(px(ox + mid), px(oy + y2)));
+                    let pt = |(x, y): (f32, f32)| point(px(ox + x), px(oy + y));
+                    for e in &edges {
+                        let mut b = PathBuilder::stroke(px(e.w));
+                        if e.shape == EdgeShape::Link {
+                            b = b.dash_array(&[px(6. * z.max(0.5)), px(4. * z.max(0.5))]);
+                        }
+                        match e.shape {
+                            EdgeShape::HCurve => {
+                                let ((x1, y1), (x2, y2)) = (e.pts[0], e.pts[1]);
+                                let mid = (x1 + x2) / 2.0;
+                                b.move_to(pt((x1, y1)));
+                                b.cubic_bezier_to(pt((x2, y2)), pt((mid, y1)), pt((mid, y2)));
+                            }
+                            EdgeShape::Poly => {
+                                for (i, p) in e.pts.iter().enumerate() {
+                                    if i == 0 {
+                                        b.move_to(pt(*p));
+                                    } else {
+                                        b.line_to(pt(*p));
+                                    }
+                                }
+                            }
+                            EdgeShape::Link => {
+                                let (a, c1, c2, t) = (e.pts[0], e.pts[1], e.pts[2], e.pts[3]);
+                                b.move_to(pt(a));
+                                b.cubic_bezier_to(pt(t), pt(c1), pt(c2));
+                                let tri = export::arrow_head(c2, t);
+                                let mut f = PathBuilder::fill();
+                                f.move_to(pt(tri[0]));
+                                f.line_to(pt(tri[1]));
+                                f.line_to(pt(tri[2]));
+                                f.close();
+                                if let Ok(path) = f.build() {
+                                    window.paint_path(path, c(e.color));
+                                }
+                            }
+                        }
                         if let Ok(path) = b.build() {
-                            window.paint_path(path, c(*color));
+                            window.paint_path(path, c(e.color));
                         }
                     }
                 },
@@ -398,6 +813,8 @@ impl MindView {
 
         let editing = app.editing_title();
         let searching = app.search.is_some();
+        let drag = self.drag.filter(|d| d.active);
+        let mut text_rect = None;
         for p in &app.layout.nodes {
             let (sx, sy) = to_screen(p.x, p.y);
             let (sw, sh) = (p.w * z, p.h * z);
@@ -405,9 +822,8 @@ impl MindView {
                 continue;
             }
             let n = app.doc.get(p.id);
-            let level = Level::of_depth(p.depth);
-            let color = match level {
-                Level::Branch => c(BRANCH[p.color.unwrap_or(0) as usize % 6]),
+            let color = match (p.level, p.color) {
+                (Level::Branch, Some(col)) => c(branch(Some(col))),
                 _ => c(INK),
             };
             let is_sel = p.id == app.selected;
@@ -416,39 +832,63 @@ impl MindView {
                 .absolute()
                 .left(px(sx))
                 .top(px(sy))
-                .min_w(px(sw))
+                .w(px(sw))
                 .h(px(sh))
-                .px(px(PAD_X * z))
+                .px(px(p.pad_x * z))
                 .flex()
                 .items_center()
                 .gap(px(4.0 * z))
                 .border(px(RING * z))
                 .border_color(rgba(0x00000000))
                 .rounded(px(4.0 * z))
-                .text_size(px(level.font_size() * z))
-                .line_height(px(level.line_height() * z))
-                .font_weight(level_weight(level))
+                .text_size(px(p.level.font_size() * z))
+                .line_height(px(p.level.line_height() * z))
+                .font_weight(level_weight(p.level))
                 .text_color(color);
-            if p.side == Side::Left {
-                node = node.flex_row_reverse().text_right();
+            match p.style {
+                Style::Boxed => node = node.bg(c(WHITE)).border(px(1.5 * z)).border_color(c(BOX_LINE)),
+                Style::Marker => node = node.bg(c(GROUND)).rounded(px(sh / 2.0)).border_color(c(branch(p.color))),
+                Style::Plain => {}
+            }
+            match p.align {
+                Align::Right => node = node.flex_row_reverse().text_right(),
+                Align::Center => node = node.justify_center().text_center(),
+                Align::Left => {}
             }
             if searching && app.is_search_hit(p.id) && !is_edit {
                 node = node.bg(c(HIT_BG));
             }
+            let palette_previews = matches!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo));
             if is_edit {
-                node = node.border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
-            } else if is_sel && app.mode != Mode::Palette || is_sel && matches!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo)) {
-                node = node.border_color(c(INK));
+                node = node.border(px(RING * z)).border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
+                text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(sw), px(sh))));
+            } else if is_sel && (app.mode != Mode::Palette || palette_previews) {
+                node = node.border(px(RING * z)).border_color(c(INK));
+            }
+            if let Some(d) = drag {
+                if d.kind == DragKind::Node(p.id) {
+                    node = node.opacity(0.45);
+                }
+                if let Some((t, pos)) = d.target {
+                    if t == p.id {
+                        node = node.border(px(RING * z)).border_color(c(BLUE));
+                        if pos == DropPos::Child {
+                            node = node.bg(rgba(0x2B5BA81F));
+                        }
+                    }
+                }
             }
             let text_el = if let Some((_, ed)) = editing.filter(|(id, _)| *id == p.id) {
-                let (s, r) = caret_text(&ed.text, ed.cursor);
-                div().w(px(p.text_w * z + 8.0 * z)).child(StyledText::new(SharedString::from(s)).with_highlights([(r, caret_style())]))
+                div().w(px(p.text_w * z + 8.0 * z)).child(edit_text(ed, BLUE, BLUE))
             } else {
                 div().w(px(p.text_w * z + 1.0)).child(n.text.clone())
             };
             let mut inner = div().flex().items_center().gap(px(4.0 * z)).child(text_el);
-            if p.side == Side::Left {
+            if p.badge_before {
                 inner = inner.flex_row_reverse();
+            }
+            if !n.note.is_empty() {
+                inner = inner.child(div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(MUTED)).font_weight(FontWeight::NORMAL).child("¶"));
             }
             if n.folded && !n.children.is_empty() {
                 inner = inner.child(
@@ -458,7 +898,7 @@ impl MindView {
                         .h(px(16.0 * z))
                         .rounded(px(8.0 * z))
                         .border(px(1.5 * z))
-                        .border_color(c(0x6B6E73))
+                        .border_color(c(NEUTRAL_LINE))
                         .flex()
                         .justify_center()
                         .items_center()
@@ -469,34 +909,53 @@ impl MindView {
                         .child(format!("{}", n.children.len())),
                 );
             }
-            if !n.note.is_empty() {
-                inner = inner.child(
-                    div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(MUTED)).font_weight(FontWeight::NORMAL).child("¶"),
-                );
-            }
             node = node.child(inner);
             layer = layer.child(node);
+            // Insertion marker for before/after drops.
+            if let Some(d) = drag {
+                if let Some((t, pos)) = d.target {
+                    if t == p.id && pos != DropPos::Child {
+                        let parent_down = app.doc.get(p.id).parent.and_then(|q| app.layout.get(q)).map(|q| q.flow == Flow::Down && q.side != Side::Root).unwrap_or(false);
+                        let bar = if parent_down {
+                            let x = if pos == DropPos::Before { sx - 5.0 } else { sx + sw + 2.0 };
+                            div().absolute().left(px(x)).top(px(sy)).w(px(3.)).h(px(sh))
+                        } else {
+                            let y = if pos == DropPos::Before { sy - 5.0 } else { sy + sh + 2.0 };
+                            div().absolute().left(px(sx)).top(px(y)).w(px(sw)).h(px(3.))
+                        };
+                        layer = layer.child(bar.bg(c(BLUE)).rounded(px(2.)));
+                    }
+                }
+            }
+        }
+        if let Some(r) = text_rect {
+            self.text_rect = r;
         }
         layer
     }
 
-    fn render_outline(&mut self, vw: f32, vh: f32) -> impl IntoElement {
+    fn render_outline(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &self.app;
         let rows = app.doc.visible();
         let row_h = 30.0;
-        let idx = rows.iter().position(|n| *n == app.selected).unwrap_or(0) as f32;
-        let usable = vh - 220.0;
-        let top = idx * row_h - self.outline_scroll;
-        if top < 40.0 {
-            self.outline_scroll = (idx * row_h - 40.0).max(0.0);
-        } else if top > usable {
-            self.outline_scroll = idx * row_h - usable;
+        if app.follow || true {
+            let idx = rows.iter().position(|n| *n == app.selected).unwrap_or(0) as f32;
+            let usable = vh - 220.0;
+            let top = idx * row_h - self.outline_scroll;
+            if top < 40.0 && app.follow {
+                self.outline_scroll = (idx * row_h - 40.0).max(0.0);
+            } else if top > usable && app.follow {
+                self.outline_scroll = idx * row_h - usable;
+            }
         }
-        let editing = self.app.editing_title();
+        self.app.follow = false;
         let app = &self.app;
+        let editing = app.editing_title();
         let width = (vw - 160.0).min(860.0);
-        let mut list = div().absolute().top(px(32.0 - self.outline_scroll)).left(px((vw - width) / 2.0)).w(px(width)).flex().flex_col();
-        for id in rows {
+        let left = (vw - width) / 2.0;
+        let mut list = div().absolute().top(px(32.0 - self.outline_scroll)).left(px(left)).w(px(width)).flex().flex_col();
+        let mut text_rect = None;
+        for (i, id) in rows.into_iter().enumerate() {
             let n = app.doc.get(id);
             let depth = app.doc.depth(id);
             let level = Level::of_depth(depth);
@@ -519,9 +978,17 @@ impl MindView {
                 .border_color(rgba(0x00000000))
                 .text_size(px(if depth == 0 { 17.0 } else { 14.0 }))
                 .font_weight(level_weight(level))
-                .text_color(color);
+                .text_color(color)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.app.click(Some(id), ev.click_count, false);
+                        this.after_change(window, cx);
+                    }),
+                );
             if is_edit {
                 row = row.border_color(c(BLUE)).bg(c(WHITE)).text_color(c(INK));
+                text_rect = Some(Bounds::new(point(px(left), px(32.0 - self.outline_scroll + i as f32 * row_h)), gpui::size(px(width), px(row_h))));
             } else if is_sel {
                 row = row.border_color(c(INK));
             }
@@ -530,12 +997,19 @@ impl MindView {
             }
             let text: gpui::AnyElement = if is_edit {
                 let (_, ed) = editing.unwrap();
-                let (s, r) = caret_text(&ed.text, ed.cursor);
-                StyledText::new(SharedString::from(s)).with_highlights([(r, caret_style())]).into_any_element()
+                edit_text(ed, BLUE, BLUE).into_any_element()
             } else {
                 div().flex_1().min_w_0().truncate().child(n.text.clone()).into_any_element()
             };
-            row = row.child(div().w(px(12.)).text_size(px(11.)).text_color(c(MUTED)).child(chevron)).child(text);
+            let chev = div().w(px(14.)).text_size(px(11.)).text_color(c(MUTED)).child(chevron).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.app.click(Some(id), 1, true);
+                    cx.stop_propagation();
+                    this.after_change(window, cx);
+                }),
+            );
+            row = row.child(chev).child(text);
             if n.folded && !n.children.is_empty() {
                 row = row.child(div().font_family(MONO).text_size(px(11.)).text_color(c(MUTED)).child(format!("{}", n.children.len())));
             }
@@ -544,11 +1018,14 @@ impl MindView {
             }
             list = list.child(row);
         }
-        div().absolute().left_0().top_0().w(px(vw)).h(px(vh)).overflow_hidden().child(list)
+        if let Some(r) = text_rect {
+            self.text_rect = r;
+        }
+        div().absolute().left_0().top_0().w(px(vw)).h(px(vh)).overflow_hidden().on_scroll_wheel(cx.listener(Self::on_scroll)).child(list)
     }
 
     /// Conflict or error bar above the status line.
-    fn render_bar(&self, bottom: &mut f32) -> Option<gpui::Div> {
+    fn render_bar(&self, bottom: &mut f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let app = &self.app;
         let base = |b: f32| {
             div()
@@ -560,14 +1037,29 @@ impl MindView {
                 .px(px(16.))
                 .flex()
                 .items_center()
-                .gap(px(22.))
                 .bg(c(ERR_BG))
                 .border_t_1()
                 .border_color(c(ERR_LINE))
                 .text_size(px(13.))
                 .text_color(c(ERR_TEXT))
+                .occlude()
         };
-        let key = |k: &str, label: &str| div().ml(px(22.)).flex().gap(px(6.)).child(div().font_family(MONO).font_weight(FontWeight::SEMIBOLD).child(k.to_string())).child(label.to_string());
+        let key = |k: &'static str, label: &str| {
+            div()
+                .ml(px(22.))
+                .flex()
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(div().font_family(MONO).font_weight(FontWeight::SEMIBOLD).child(k))
+                .child(label.to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        this.app.key(&key_token(k));
+                        this.after_change(window, cx);
+                    }),
+                )
+        };
         let el = if app.conflict {
             let mut d = base(*bottom)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} changed on disk since your last save.", app.title())))
@@ -587,32 +1079,48 @@ impl MindView {
     }
 
     fn sheet_base(&self, bottom: f32) -> gpui::Div {
-        div().absolute().left_0().right_0().bottom(px(bottom)).bg(c(SHEET)).px(px(28.)).py(px(16.)).text_size(px(13.)).text_color(c(SHEET_TEXT))
+        div().absolute().left_0().right_0().bottom(px(bottom)).bg(c(SHEET)).px(px(28.)).py(px(16.)).text_size(px(13.)).text_color(c(SHEET_TEXT)).occlude()
     }
 
-    fn render_sheet(&self, vw: f32, bottom: f32) -> Option<gpui::AnyElement> {
-        let app = &self.app;
-        if app.help {
-            return Some(self.render_help(bottom).into_any_element());
+    fn render_sheet(&mut self, vw: f32, vh: f32, bottom: f32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.app.help {
+            return Some(
+                self.render_help(bottom)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            this.app.help = false;
+                            this.after_change(window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
         }
-        if let Some(menu) = app.resolver.leader() {
+        if let Some(menu) = self.app.resolver.leader() {
             let mut grid = div().flex().gap(px(24.));
             for g in menu.groups {
                 let mut col = div().flex_1().flex().flex_col().gap(px(6.)).child(
                     div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mb(px(2.)).child(g.name.to_uppercase()),
                 );
                 for it in g.items {
-                    let label = match it.target {
-                        Target::Sub(_) | Target::Act(_) | Target::Info => it.label,
-                    };
-                    col = col.child(div().flex().items_center().gap(px(10.)).child(kc(it.key)).child(label.to_string()));
+                    let k = it.key;
+                    let clickable = !matches!(it.target, Target::Info) || k == "Esc";
+                    let mut row = div().flex().items_center().gap(px(10.)).child(kc(it.key)).child(it.label.to_string());
+                    if clickable {
+                        row = row.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.app.key(&key_token(k));
+                                this.after_change(window, cx);
+                            }),
+                        );
+                    }
+                    col = col.child(row);
                 }
                 grid = grid.child(col);
             }
-            if menu.groups.len() < 5 {
-                for _ in menu.groups.len()..5 {
-                    grid = grid.child(div().flex_1());
-                }
+            for _ in menu.groups.len()..5 {
+                grid = grid.child(div().flex_1());
             }
             let mut sheet = self.sheet_base(bottom);
             if !menu.id.is_empty() {
@@ -622,43 +1130,54 @@ impl MindView {
             }
             return Some(sheet.child(grid).into_any_element());
         }
-        if let Some(pal) = &app.palette {
-            return Some(self.render_palette(pal, vw, bottom).into_any_element());
+        if self.app.palette.is_some() {
+            return Some(self.render_palette(vw, vh, bottom, cx).into_any_element());
         }
         None
     }
 
-    fn render_palette(&self, pal: &crate::app::Palette, vw: f32, bottom: f32) -> impl IntoElement {
+    fn render_palette(&mut self, vw: f32, vh: f32, bottom: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &self.app;
+        let pal = app.palette.as_ref().unwrap();
         let width = (vw - 80.0).min(760.0);
+        let left = (vw - width) / 2.0;
         let prefix = match pal.kind {
             PaletteKind::Command => ":",
             PaletteKind::FindNode => "/",
             PaletteKind::FullText => "Search",
             PaletteKind::MoveTo => "Move under",
+            PaletteKind::LinkTo => "Link to",
             PaletteKind::OpenRecent => "Open recent",
             PaletteKind::Open => "Open",
             PaletteKind::SaveAs => "Save as",
+            PaletteKind::NewMap => "New map",
         };
-        let (s, r) = caret_text(&pal.input.text, pal.input.cursor);
-        let caret = HighlightStyle { color: Some(c(SHEET_MARK)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
         let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
         let count = match pal.kind {
-            PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo if !pal.input.text.trim().is_empty() => {
+            PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo if !pal.input.text.trim().is_empty() => {
                 format!("{node_rows} match{}", if node_rows == 1 { "" } else { "es" })
             }
             _ => String::new(),
         };
+        let max_rows = (((vh - 220.0) / 34.0) as usize).clamp(3, 9);
+        let shown = pal.rows.len().min(max_rows);
+        // Approximate input position for the input method's candidate window.
+        let sheet_h = 46.0 + shown as f32 * 34.0 + 40.0;
+        self.text_rect = Bounds::new(point(px(left + 16.0), px(vh - bottom - sheet_h)), gpui::size(px(width - 32.0), px(44.)));
+
+        let app = &self.app;
+        let pal = app.palette.as_ref().unwrap();
         let mut sheet = div()
             .absolute()
             .bottom(px(bottom))
-            .left(px((vw - width) / 2.0))
+            .left(px(left))
             .w(px(width))
             .bg(c(SHEET))
             .rounded_t(px(6.))
             .overflow_hidden()
             .text_size(px(13.))
             .text_color(c(SHEET_TEXT))
+            .occlude()
             .child(
                 div()
                     .flex()
@@ -672,11 +1191,10 @@ impl MindView {
                     .text_size(px(14.))
                     .text_color(c(GROUND))
                     .child(div().text_color(c(SHEET_MUTED)).child(prefix))
-                    .child(div().flex_1().min_w_0().child(StyledText::new(SharedString::from(s)).with_highlights([(r, caret)])))
+                    .child(div().flex_1().min_w_0().child(edit_text(&pal.input, SHEET_MARK, GROUND)))
                     .child(div().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(count)),
             );
 
-        let max_rows = (((self.viewport_h - 220.0) / 34.0) as usize).clamp(3, 9);
         let start = if pal.sel >= max_rows { pal.sel + 1 - max_rows } else { 0 };
         let mut last_section = "";
         let mark = HighlightStyle { color: Some(c(GROUND)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
@@ -687,6 +1205,7 @@ impl MindView {
                 PaletteKind::Command => "No command or node matches.",
                 PaletteKind::FullText => "No title or note contains every word.",
                 PaletteKind::OpenRecent | PaletteKind::Open => "No recent map matches.",
+                PaletteKind::NewMap => "No template matches.",
                 _ => "No node matches.",
             };
             body = body.child(div().px(px(16.)).py(px(10.)).text_color(c(SHEET_MUTED)).child(what));
@@ -695,8 +1214,10 @@ impl MindView {
             let section = match (row, pal.kind) {
                 (Row::Ex(..), _) => "Run",
                 (Row::Command(..), _) => "Commands",
+                (Row::Template(..), _) => "Templates",
                 (Row::Node(_), PaletteKind::FullText) => "Titles and notes",
                 (Row::Node(_), PaletteKind::MoveTo) => "New parent",
+                (Row::Node(_), PaletteKind::LinkTo) => "Link to",
                 (Row::Node(_), _) => "Nodes",
                 (Row::Path(..), _) => "Recent maps",
             };
@@ -705,7 +1226,13 @@ impl MindView {
                 last_section = section;
             }
             let selected = i == pal.sel;
-            let mut r = div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(6.)).min_h(px(32.));
+            let mut r = div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(6.)).min_h(px(32.)).cursor_pointer().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.app.palette_pick(i);
+                    this.after_change(window, cx);
+                }),
+            );
             if selected {
                 r = r.bg(c(SHEET_ROW)).text_color(c(GROUND)).border_l(px(3.)).border_color(c(GROUND)).pl(px(13.));
             }
@@ -713,15 +1240,19 @@ impl MindView {
                 Row::Ex(_, label) => r.child(div().font_family(MONO).child(label.clone())).child(div().ml_auto().font_family(MONO).text_size(px(12.)).text_color(c(SHEET_MUTED)).child("Enter")),
                 Row::Command(ci, marks) => {
                     let cmd = &keys::COMMANDS[*ci];
-                    r.child(div().flex_none().child(styled(cmd.name, marks, c(SHEET_TEXT), mark)))
+                    r.child(div().flex_none().child(styled(cmd.name, marks, mark)))
                         .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(cmd.detail))
                         .child(div().flex_none().font_family(MONO).text_size(px(12.)).text_color(c(SHEET_MUTED)).child(cmd.keys))
                 }
-                Row::Node(h) => self.palette_node_row(r, h, mark, snip_mark),
+                Row::Template(ti, marks) => {
+                    let t = &TEMPLATES[*ti];
+                    r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(t.detail))
+                }
+                Row::Node(h) => self.palette_node_row(r, h, pal.kind, mark, snip_mark),
                 Row::Path(p, marks) => {
                     let s = display_path(p);
                     let current = app.path.as_ref() == Some(p);
-                    r.child(div().flex_1().min_w_0().truncate().child(styled(&s, marks, c(SHEET_TEXT), mark)))
+                    r.child(div().flex_1().min_w_0().truncate().child(styled(&s, marks, mark)))
                         .child(div().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(if current { "open now" } else { "" }))
                 }
             };
@@ -731,31 +1262,37 @@ impl MindView {
         sheet
     }
 
-    fn palette_node_row(&self, r: gpui::Div, h: &NodeHit, mark: HighlightStyle, snip_mark: HighlightStyle) -> gpui::Div {
+    fn palette_node_row(&self, r: gpui::Div, h: &NodeHit, kind: PaletteKind, mark: HighlightStyle, snip_mark: HighlightStyle) -> gpui::Div {
         let app = &self.app;
         let n = app.doc.get(h.id);
         let title = if n.text.is_empty() { "Untitled".to_string() } else { n.text.clone() };
         let path: Vec<String> = app.doc.path(h.id).iter().rev().skip(1).rev().map(|p| app.doc.get(*p).text.clone()).collect();
-        let crumb = path.join(" › ");
-        let mut main = div().flex().items_center().gap(px(12.)).child(div().flex_none().max_w(px(380.)).truncate().child(styled(&title, &h.title_marks, c(SHEET_TEXT), mark)));
-        let mut meta = crumb;
+        let mut meta = path.join(" › ");
         if n.folded && !n.children.is_empty() {
             meta.push_str(&format!(" · folded, {} children", n.children.len()));
         }
-        main = main.child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(meta));
+        if kind == PaletteKind::LinkTo && app.is_linked(p_origin(app), h.id) {
+            meta = format!("linked · Enter removes · {meta}");
+        }
+        let main = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(div().flex_none().max_w(px(380.)).truncate().child(styled(&title, &h.title_marks, mark)))
+            .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(meta));
         let mut col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(main);
         if let Some((snip, ranges)) = &h.snippet {
             let marks: Vec<usize> = ranges.iter().flat_map(|(a, b)| *a..*b).collect();
-            col = col.child(div().truncate().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(styled(snip, &marks, c(SHEET_MUTED), snip_mark)));
+            col = col.child(div().truncate().text_size(px(12.)).text_color(c(SHEET_MUTED)).child(styled(snip, &marks, snip_mark)));
         }
         r.child(col)
     }
 
-    fn render_help(&self, bottom: f32) -> impl IntoElement {
+    fn render_help(&self, bottom: f32) -> gpui::Div {
         let entries: Vec<(String, &str)> = keys::NORMAL.iter().filter(|(_, d, _)| !d.is_empty()).map(|(k, d, _)| (key_label(k), *d)).collect();
-        let per = (entries.len() + 2) / 3;
+        let per = entries.len().div_ceil(3);
         let mut cols = div().flex().gap(px(28.));
-        let line = |k: String, d: &str| div().flex().gap(px(10.)).child(div().w(px(84.)).flex_none().font_family(MONO).text_size(px(12.)).text_color(c(GROUND)).child(k)).child(d.to_string());
+        let line = |k: String, d: &str| div().flex().gap(px(10.)).child(div().w(px(100.)).flex_none().font_family(MONO).text_size(px(12.)).text_color(c(GROUND)).child(k)).child(d.to_string());
         for (ci, chunk) in entries.chunks(per).enumerate() {
             let mut col = div().flex_1().flex().flex_col().gap(px(3.)).child(
                 div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mb(px(4.)).child(if ci == 0 { "NORMAL MODE" } else { " " }),
@@ -766,19 +1303,25 @@ impl MindView {
             cols = cols.child(col);
         }
         let insert = [("Enter", "Done, add sibling"), ("Tab", "Done, add child"), ("Esc", "Done"), ("Alt+Bksp", "Delete word"), ("Home End", "Line start / end")];
-        let palette = [(":", "Commands and nodes"), ("/", "Find node by name"), ("Space /", "Search titles and notes"), ("↑ ↓", "Choose"), ("Tab", "Complete command"), ("Enter", "Run"), (":w :q :e", "Save, quit, open")];
-        let mut extra = div().flex_1().flex().flex_col().gap(px(3.)).child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mb(px(4.)).child("INSERT MODE"));
+        let mouse = [("Click", "Select"), ("Double-click", "Rename"), ("Drag node", "Move it (edge: before/after)"), ("Drag space", "Pan"), ("Cmd+scroll", "Zoom")];
+        let palette = [(":", "Commands and nodes"), ("/", "Find node by name"), ("Space /", "Search titles and notes"), ("Enter", "Run"), (":w :q :e", "Save, close, open")];
+        let header = |t: &str, top: f32| div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mt(px(top)).mb(px(4.)).child(t.to_string());
+        let mut extra = div().flex_1().flex().flex_col().gap(px(3.)).child(header("INSERT MODE", 0.));
         for (k, d) in insert {
             extra = extra.child(line(k.into(), d));
         }
-        extra = extra.child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).mt(px(10.)).mb(px(4.)).child("PALETTE"));
+        extra = extra.child(header("MOUSE", 10.));
+        for (k, d) in mouse {
+            extra = extra.child(line(k.into(), d));
+        }
+        extra = extra.child(header("PALETTE", 10.));
         for (k, d) in palette {
             extra = extra.child(line(k.into(), d));
         }
         self.sheet_base(bottom).child(cols.child(extra))
     }
 
-    fn render_note(&self, bottom: f32) -> Option<impl IntoElement> {
+    fn render_note(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let app = &self.app;
         let editing = app.editing_note();
         let id = editing.map(|(id, _)| id).unwrap_or(app.selected);
@@ -804,13 +1347,21 @@ impl MindView {
             .gap(px(4.))
             .text_size(px(13.))
             .line_height(px(19.))
+            .occlude()
             .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTED)).child("NOTE"));
         if let Some((_, ed)) = editing {
             panel = panel.border_2().border_color(c(BLUE));
-            let (s, r) = caret_text(&ed.text, ed.cursor);
-            panel = panel.child(div().child(StyledText::new(SharedString::from(s)).with_highlights([(r, caret_style())])));
+            panel = panel.child(div().child(edit_text(ed, BLUE, BLUE)));
+            let vh = self.viewport.1;
+            self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(400.), px(120.)));
         } else {
-            panel = panel.child(div().text_color(c(INK)).child(n.note.clone()));
+            panel = panel.cursor_pointer().child(div().text_color(c(INK)).child(n.note.clone())).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.app.apply(keys::Action::EditNote);
+                    this.after_change(window, cx);
+                }),
+            );
         }
         Some(panel)
     }
@@ -824,6 +1375,8 @@ impl MindView {
                 Some(PaletteKind::FindNode) => ("FIND", TEAL),
                 Some(PaletteKind::FullText) => ("SEARCH", TEAL),
                 Some(PaletteKind::MoveTo) => ("MOVE", ORANGE),
+                Some(PaletteKind::LinkTo) => ("LINK", ORANGE),
+                Some(PaletteKind::NewMap) => ("NEW", PURPLE),
                 _ => ("COMMAND", PURPLE),
             },
         };
@@ -837,6 +1390,7 @@ impl MindView {
                 Mode::Palette => match app.palette.as_ref().map(|p| p.kind) {
                     Some(PaletteKind::FullText) if app.palette.as_ref().map(|p| p.input.text.is_empty()).unwrap_or(false) => "Type to search titles and notes · Esc close".into(),
                     Some(PaletteKind::Command) => "↑↓ choose · Tab complete · Enter run · Esc close".into(),
+                    Some(PaletteKind::NewMap) => "↑↓ choose · Enter start · Esc keep this map".into(),
                     _ => "↑↓ choose · Enter go · Esc back".into(),
                 },
                 Mode::Normal if !pending.is_empty() => "waiting for key · Esc cancel".into(),
@@ -862,10 +1416,13 @@ impl MindView {
                 let crumb = app.breadcrumb();
                 let last = crumb.last().cloned().unwrap_or_default();
                 let head = if crumb.len() > 1 { format!("{} › ", crumb[..crumb.len() - 1].join(" › ")) } else { String::new() };
-                div().px(px(12.)).flex_1().min_w_0().truncate().child(StyledText::new(SharedString::from(format!("{head}{last}"))).with_highlights([(
-                    head.len()..head.len() + last.len(),
-                    HighlightStyle { color: Some(c(INK)), ..Default::default() },
-                )])).into_any_element()
+                div()
+                    .px(px(12.))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(StyledText::new(SharedString::from(format!("{head}{last}"))).with_highlights([(head.len()..head.len() + last.len(), HighlightStyle { color: Some(c(INK)), ..Default::default() })]))
+                    .into_any_element()
             }
         };
         let mut bar = div()
@@ -881,6 +1438,7 @@ impl MindView {
             .border_color(c(LINE))
             .text_size(px(12.))
             .text_color(c(MUTED))
+            .occlude()
             .child(div().h_full().flex().items_center().px(px(12.)).bg(c(color)).text_color(c(GROUND)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).child(mode));
         if !pending.is_empty() {
             bar = bar.child(div().px(px(10.)).font_family(MONO).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(pending));
@@ -889,21 +1447,18 @@ impl MindView {
         bar.child(middle)
             .child(div().flex_none().px(px(12.)).font_family(MONO).child(if vw >= 1000.0 || app.mode != Mode::Normal { hint } else { String::new() }))
             .child(div().flex_none().px(px(8.)).font_family(MONO).child(zoom))
+            .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(LINE)).child(app.doc.layout.name()))
             .child(div().flex_none().px(px(12.)).border_l_1().border_color(c(LINE)).text_color(c(INK)).child(app.title()))
             .child(div().flex_none().pr(px(12.)).child(state))
     }
 }
 
+fn p_origin(app: &App) -> crate::doc::NodeId {
+    app.palette_origin().unwrap_or(app.selected)
+}
+
 pub fn load_fonts(cx: &mut GpuiApp) {
-    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
-        include_bytes!("../assets/fonts/InstrumentSans-400.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/InstrumentSans-500.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/InstrumentSans-600.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/InstrumentSans-700.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf").as_slice().into(),
-        include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf").as_slice().into(),
-    ];
+    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("mind: could not load bundled fonts: {e}");
     }

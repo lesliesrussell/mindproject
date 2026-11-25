@@ -1,9 +1,9 @@
 //! Application state and behaviour, independent of the UI toolkit. The GPUI
 //! view feeds it key tokens and timer ticks and renders what it holds.
 
-use crate::doc::{self, Doc, NodeId, Subtree};
+use crate::doc::{self, Doc, LayoutKind, NodeId, Subtree};
 use crate::keys::{self, Action, EditOutcome, ExportFormat, PaletteKind, Resolve, Resolver, TextEdit};
-use crate::layout::{self, Dir, Layout, Measure, Side};
+use crate::layout::{self, Dir, Flow, Layout, Measure, Side};
 use crate::search::{self, NodeHit};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -27,6 +27,7 @@ pub enum Row {
     Command(usize, Vec<usize>),
     Node(NodeHit),
     Path(PathBuf, Vec<usize>),
+    Template(usize, Vec<usize>),
 }
 
 pub struct Palette {
@@ -80,8 +81,59 @@ pub struct App {
     pub message: Option<(String, Tone, Instant)>,
     pub search: Option<Search>,
     pub recent: Vec<PathBuf>,
+    /// Close this window.
     pub quit: bool,
+    /// Quit the whole app (every window saves first).
+    pub quit_app: bool,
+    /// Ask the view to open another window, optionally with a file.
+    pub new_window: Option<Option<PathBuf>>,
+    pub visual_job: Option<VisualJob>,
     config_dir: Option<PathBuf>,
+}
+
+/// Starting points offered by "New map".
+pub struct Template {
+    pub name: &'static str,
+    pub detail: &'static str,
+    pub kind: LayoutKind,
+    pub branches: &'static [&'static str],
+}
+
+pub static TEMPLATES: &[Template] = &[
+    Template { name: "Mind map", detail: "Ideas branching from a central topic", kind: LayoutKind::Balanced, branches: &[] },
+    Template { name: "Logic chart", detail: "A tree that reads left to right", kind: LayoutKind::RightTree, branches: &[] },
+    Template { name: "Org chart", detail: "Teams and reporting lines, top down", kind: LayoutKind::OrgChart, branches: &[] },
+    Template { name: "Timeline", detail: "Events in order along an axis, details above and below", kind: LayoutKind::Timeline, branches: &[] },
+    Template {
+        name: "Fishbone",
+        detail: "Causes of a problem, grouped by category",
+        kind: LayoutKind::Fishbone,
+        branches: &["People", "Methods", "Machines", "Materials", "Measurements", "Environment"],
+    },
+    Template { name: "Board", detail: "Columns of cards", kind: LayoutKind::Board, branches: &["To do", "In progress", "Done"] },
+    Template { name: "SWOT", detail: "Strengths, weaknesses, opportunities, threats", kind: LayoutKind::Matrix, branches: &["Strengths", "Weaknesses", "Opportunities", "Threats"] },
+    Template {
+        name: "Priority matrix",
+        detail: "Sort tasks by urgency and importance",
+        kind: LayoutKind::Matrix,
+        branches: &["Urgent and important", "Important, not urgent", "Urgent, not important", "Neither"],
+    },
+    Template { name: "Matrix", detail: "An empty grid of cells", kind: LayoutKind::Matrix, branches: &[] },
+];
+
+/// Where a dragged node lands relative to the node it is dropped on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DropPos {
+    Before,
+    After,
+    Child,
+}
+
+/// A diagram export the view must render (it owns text measurement).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct VisualJob {
+    pub format: ExportFormat,
+    pub print: bool,
 }
 
 const AUTOSAVE_AFTER: Duration = Duration::from_millis(1200);
@@ -165,6 +217,9 @@ impl App {
             search: None,
             recent: vec![],
             quit: false,
+            quit_app: false,
+            new_window: None,
+            visual_job: None,
             config_dir,
         };
         app.load_recent();
@@ -226,16 +281,58 @@ impl App {
 
     // ---- key input ---------------------------------------------------------
 
-    /// Handle one normalized key token. `typed` is the text it produces.
-    pub fn key(&mut self, key: &str, typed: Option<&str>) {
+    /// Handle one normalized key token. Returns false when the key was not
+    /// used and should go to the platform input method as text (only in
+    /// Insert mode and the palette).
+    pub fn key(&mut self, key: &str) -> bool {
         if self.help {
             self.help = false;
-            return;
+            return true;
         }
         match self.mode {
-            Mode::Insert => self.key_insert(key, typed),
-            Mode::Palette => self.key_palette(key, typed),
-            Mode::Normal => self.key_normal(key),
+            Mode::Insert => self.key_insert(key),
+            Mode::Palette => self.key_palette(key),
+            Mode::Normal => {
+                self.key_normal(key);
+                true
+            }
+        }
+    }
+
+    /// The active text field, if any (node text, note or palette input).
+    pub fn text_field(&mut self) -> Option<&mut TextEdit> {
+        match self.mode {
+            Mode::Insert => self.edit.as_mut().map(|(_, e)| e),
+            Mode::Palette => self.palette.as_mut().map(|p| &mut p.input),
+            Mode::Normal => None,
+        }
+    }
+
+    /// Text typed through the input method (the view goes through
+    /// `text_field` for ranged replacement; tests use this).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn insert_text(&mut self, s: &str) {
+        if let Some(f) = self.text_field() {
+            f.insert(s);
+            self.text_changed();
+        }
+    }
+
+    /// Call after the active text field changed from outside `key`.
+    pub fn text_changed(&mut self) {
+        match self.mode {
+            Mode::Insert => {
+                if let Some((target, ed)) = &self.edit {
+                    let text = ed.text.clone();
+                    match *target {
+                        EditTarget::Title(id) => self.doc.get_mut(id).text = text,
+                        EditTarget::Note(id) => self.doc.get_mut(id).note = text,
+                    }
+                    self.follow = true;
+                }
+            }
+            Mode::Palette => self.refresh_palette(),
+            Mode::Normal => {}
         }
     }
 
@@ -267,13 +364,13 @@ impl App {
         }
     }
 
-    fn key_insert(&mut self, key: &str, typed: Option<&str>) {
+    fn key_insert(&mut self, key: &str) -> bool {
         let Some((target, ed)) = self.edit.as_mut() else {
             self.mode = Mode::Normal;
-            return;
+            return true;
         };
         let target = *target;
-        let outcome = ed.key(key, typed);
+        let outcome = ed.key(key);
         let text = ed.text.clone();
         match outcome {
             EditOutcome::Changed => {
@@ -283,7 +380,8 @@ impl App {
                 }
                 self.follow = true;
             }
-            EditOutcome::Moved | EditOutcome::Ignored => {}
+            EditOutcome::Moved => {}
+            EditOutcome::Ignored => return false,
             EditOutcome::Commit => self.commit_edit(),
             EditOutcome::CommitSibling => {
                 let empty_new = self.edit_is_new && text.trim().is_empty();
@@ -300,6 +398,7 @@ impl App {
                 }
             }
         }
+        true
     }
 
     fn begin_edit(&mut self, target: EditTarget, at_end: bool, replace: bool) {
@@ -370,8 +469,18 @@ impl App {
         self.follow = true;
     }
 
-    fn side_of(&self, id: NodeId) -> Side {
-        self.layout.get(id).map(|p| p.side).unwrap_or(Side::Right)
+    fn flow_of(&self, id: NodeId) -> Flow {
+        // A mind-map root sends children both ways; its children's own side decides.
+        if let Some(p) = self.layout.get(id) {
+            if p.side == Side::Root && matches!(self.doc.layout, LayoutKind::Balanced | LayoutKind::RightTree) {
+                return match self.layout.get(self.selected).map(|c| c.side) {
+                    Some(Side::Left) => Flow::Left,
+                    _ => Flow::Right,
+                };
+            }
+            return p.flow;
+        }
+        Flow::Right
     }
 
     pub fn apply(&mut self, a: Action) {
@@ -407,19 +516,30 @@ impl App {
             }
             Action::GoRoot => self.select(self.doc.root),
             Action::MoveNode(dir) => {
-                let side = if self.outline { Side::Right } else { self.side_of(sel) };
+                if self.doc.is_root(sel) {
+                    return;
+                }
+                // Siblings of a node are laid out along one axis: moving along
+                // it reorders, moving across it indents (away from the parent)
+                // or outdents (toward it). The axis comes from the parent's flow.
+                let parent = self.doc.get(sel).parent.unwrap();
+                let flow = if self.outline { Flow::Right } else { self.flow_of(parent) };
+                let (back, fwd, out, into) = match flow {
+                    Flow::Right => (Dir::Up, Dir::Down, Dir::Left, Dir::Right),
+                    Flow::Left => (Dir::Up, Dir::Down, Dir::Right, Dir::Left),
+                    Flow::Down => (Dir::Left, Dir::Right, Dir::Up, Dir::Down),
+                };
                 self.checkpoint();
-                let moved = match (dir, side) {
-                    (Dir::Up, _) => self.doc.shift(sel, -1),
-                    (Dir::Down, _) => self.doc.shift(sel, 1),
-                    (Dir::Right, Side::Left) | (Dir::Left, Side::Right) | (Dir::Left, Side::Root) => {
-                        if self.doc.get(sel).parent == Some(self.doc.root) {
-                            false
-                        } else {
-                            self.doc.outdent(sel)
-                        }
-                    }
-                    (Dir::Right, _) | (Dir::Left, Side::Left) => self.doc.indent(sel),
+                let moved = if dir == back {
+                    self.doc.shift(sel, -1)
+                } else if dir == fwd {
+                    self.doc.shift(sel, 1)
+                } else if dir == out {
+                    parent != self.doc.root && self.doc.outdent(sel)
+                } else if dir == into {
+                    self.doc.indent(sel)
+                } else {
+                    false
                 };
                 if moved {
                     self.touched();
@@ -580,24 +700,23 @@ impl App {
                     self.error(format!("{} does not exist.", display_path(&p)));
                 }
             }
+            Action::Export(f) if f.is_visual() => {
+                if self.path.is_none() {
+                    self.error("Save the map first (:w path) so the export has a folder to go in.");
+                    return;
+                }
+                self.visual_job = Some(VisualJob { format: f, print: false });
+            }
             Action::Export(f) => self.export(f),
+            Action::Print => self.visual_job = Some(VisualJob { format: ExportFormat::Pdf, print: true }),
             Action::NewMap { force } => {
                 if !force && !self.can_leave() {
                     return;
                 }
-                self.cancel_edit();
-                self.doc = Doc::new("");
-                self.path = None;
-                self.undo.clear();
-                self.redo.clear();
-                self.dirty = false;
-                self.conflict = false;
-                self.disk_mtime = None;
-                self.saved_json.clear();
-                self.selected = self.doc.root;
-                self.camera = (0.0, 0.0);
-                self.begin_edit(EditTarget::Title(self.doc.root), true, false);
+                self.open_palette(PaletteKind::NewMap);
             }
+            Action::NewWindow(p) => self.new_window = Some(p.map(|p| expand_path(&p))),
+            Action::QuitApp => self.quit_app = true,
             Action::ToggleOutline => {
                 self.outline = !self.outline;
                 self.follow = true;
@@ -645,6 +764,131 @@ impl App {
                 self.checkpoint();
                 self.reload_from(&p);
                 self.info("Reloaded from disk. u restores your version.");
+            }
+        }
+    }
+
+    /// Replace the map with a fresh one from a template, root in Insert mode.
+    pub fn start_from_template(&mut self, t: &Template) {
+        self.cancel_edit();
+        let mut doc = Doc::new("");
+        doc.layout = t.kind;
+        for b in t.branches {
+            doc.add_child(doc.root, b);
+        }
+        self.doc = doc;
+        // A path given for a file that does not exist yet is kept: that is
+        // where the new map should be saved.
+        if self.path.as_ref().map(|p| p.exists()).unwrap_or(true) {
+            self.path = None;
+        }
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+        self.conflict = false;
+        self.banner = None;
+        self.disk_mtime = None;
+        self.saved_json.clear();
+        self.selected = self.doc.root;
+        self.camera = (0.0, 0.0);
+        self.zoom = 1.0;
+        self.fit_pending = !t.branches.is_empty();
+        self.begin_edit(EditTarget::Title(self.doc.root), true, false);
+    }
+
+    /// On app quit: save maps that have a file; put unsaved untitled work in
+    /// the recovery folder (listed under Open recent) instead of losing it.
+    pub fn save_for_quit(&mut self) -> Option<PathBuf> {
+        if self.mode == Mode::Insert {
+            self.commit_edit();
+        }
+        let blank = self.doc.len() == 1 && self.doc.get(self.doc.root).text.trim().is_empty();
+        if !self.dirty || blank {
+            return None;
+        }
+        if self.path.is_some() && !self.conflict {
+            self.save();
+            return None;
+        }
+        let dir = self.config_dir.clone()?.join("recovered");
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let name = match &self.path {
+            Some(p) => format!("{}-{stamp}.mind", p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
+            None => format!("untitled-{stamp}.mind"),
+        };
+        let p = dir.join(name);
+        self.doc.save(&p).ok()?;
+        self.push_recent(&p);
+        Some(p)
+    }
+
+    // ---- mouse -------------------------------------------------------------
+
+    /// A click on the map. `node` is what was under the pointer.
+    pub fn click(&mut self, node: Option<NodeId>, count: usize, on_badge: bool) {
+        if self.mode == Mode::Insert {
+            let editing = self.editing_title().map(|(id, _)| id);
+            if node.is_some() && node == editing {
+                return;
+            }
+            self.commit_edit();
+        }
+        if self.mode == Mode::Palette {
+            self.close_palette(false);
+        }
+        self.resolver.reset();
+        self.help = false;
+        let Some(id) = node else { return };
+        if !self.doc.contains(id) {
+            return;
+        }
+        if on_badge {
+            self.selected = id;
+            self.apply(Action::ToggleFold);
+            return;
+        }
+        self.selected = id;
+        if count >= 2 {
+            self.apply(Action::EditEnd);
+        }
+    }
+
+    /// Drag-and-drop of `dragged` onto `target`.
+    pub fn drop_node(&mut self, dragged: NodeId, target: NodeId, pos: DropPos) {
+        if dragged == target || self.doc.is_root(dragged) || self.doc.is_ancestor(dragged, target) {
+            if dragged != target {
+                self.error("Can't move a branch inside itself.");
+            }
+            return;
+        }
+        self.checkpoint();
+        let ok = if pos == DropPos::Child || self.doc.is_root(target) {
+            self.doc.reparent(dragged, target, None)
+        } else {
+            let parent = self.doc.get(target).parent.unwrap();
+            // Index after removal of `dragged` from its old place.
+            let same_parent = self.doc.get(dragged).parent == Some(parent);
+            let old_idx = self.doc.index_in_parent(dragged).unwrap();
+            let mut at = self.doc.index_in_parent(target).unwrap() + usize::from(pos == DropPos::After);
+            if same_parent && old_idx < at {
+                at -= 1;
+            }
+            self.doc.reparent(dragged, parent, Some(at))
+        };
+        if ok {
+            self.select(dragged);
+            self.touched();
+        } else {
+            self.undo.pop();
+        }
+    }
+
+    /// Activate a palette row by index (mouse).
+    pub fn palette_pick(&mut self, i: usize) {
+        if let Some(p) = self.palette.as_mut() {
+            if i < p.rows.len() {
+                p.sel = i;
+                self.run_palette_row();
             }
         }
     }
@@ -778,8 +1022,8 @@ impl App {
             return;
         };
         let (ext, body) = match f {
-            ExportFormat::Markdown => ("md", doc::to_markdown(&self.doc)),
             ExportFormat::Opml => ("opml", doc::to_opml(&self.doc)),
+            _ => ("md", doc::to_markdown(&self.doc)),
         };
         let out = p.with_extension(ext);
         match doc::write_atomic(&out, body.as_bytes()) {
@@ -853,6 +1097,9 @@ impl App {
             _ => String::new(),
         };
         let folds = self.doc.preorder().into_iter().map(|n| (n, self.doc.get(n).folded)).collect();
+        if self.mode == Mode::Insert {
+            self.commit_edit();
+        }
         self.palette = Some(Palette { kind, input: TextEdit::new(&prefill, true, false), rows: vec![], sel: 0, origin: self.selected, folds });
         self.mode = Mode::Palette;
         self.resolver.reset();
@@ -881,6 +1128,22 @@ impl App {
                 if !q.trim().is_empty() {
                     rows.extend(search::find_nodes(&self.doc, &q, 4).into_iter().map(Row::Node));
                 }
+            }
+            PaletteKind::NewMap => {
+                let mut t: Vec<(i32, usize, Vec<usize>)> =
+                    TEMPLATES.iter().enumerate().filter_map(|(i, t)| search::fuzzy(&q, t.name).map(|f| (f.score, i, f.indices))).collect();
+                if !q.is_empty() {
+                    t.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                }
+                rows.extend(t.into_iter().map(|(_, i, m)| Row::Template(i, m)));
+            }
+            PaletteKind::LinkTo => {
+                let hits = if q.trim().is_empty() {
+                    self.doc.preorder().into_iter().take(200).map(|id| NodeHit { id, score: 0, title_marks: vec![], snippet: None }).collect()
+                } else {
+                    search::find_nodes(&self.doc, &q, 200)
+                };
+                rows.extend(hits.into_iter().filter(|h| h.id != pal.origin).map(Row::Node));
             }
             PaletteKind::FindNode | PaletteKind::MoveTo => {
                 let hits = if q.trim().is_empty() {
@@ -950,25 +1213,30 @@ impl App {
         }
     }
 
-    fn key_palette(&mut self, key: &str, typed: Option<&str>) {
+    fn key_palette(&mut self, key: &str) -> bool {
         let Some(pal) = self.palette.as_mut() else {
             self.mode = Mode::Normal;
-            return;
+            return true;
         };
         let n = pal.rows.len();
         match key {
-            "escape" => return self.close_palette(true),
+            "escape" => {
+                self.close_palette(true);
+                return true;
+            }
             "down" | "ctrl-n" | "ctrl-j" => {
                 if n > 0 {
                     pal.sel = (pal.sel + 1) % n;
                 }
-                return self.preview_palette();
+                self.preview_palette();
+                return true;
             }
             "up" | "ctrl-p" | "ctrl-k" => {
                 if n > 0 {
                     pal.sel = (pal.sel + n - 1) % n;
                 }
-                return self.preview_palette();
+                self.preview_palette();
+                return true;
             }
             "tab" => {
                 if let Some(Row::Command(i, _)) = pal.rows.get(pal.sel) {
@@ -976,17 +1244,25 @@ impl App {
                     pal.input = TextEdit::new(name, true, false);
                     self.refresh_palette();
                 }
-                return;
+                return true;
             }
-            "enter" => return self.run_palette_row(),
+            "enter" => {
+                self.run_palette_row();
+                return true;
+            }
             _ => {}
         }
         if pal.kind == PaletteKind::Command && key == "backspace" && pal.input.text.is_empty() {
-            return self.close_palette(true);
+            self.close_palette(true);
+            return true;
         }
-        match pal.input.key(key, typed) {
-            EditOutcome::Changed => self.refresh_palette(),
-            _ => {}
+        match pal.input.key(key) {
+            EditOutcome::Changed => {
+                self.refresh_palette();
+                true
+            }
+            EditOutcome::Ignored => false,
+            _ => true,
         }
     }
 
@@ -1002,6 +1278,7 @@ impl App {
                 if kind == PaletteKind::Command && !query.trim().is_empty() {
                     self.error(format!("Not a command: {}", query.trim()));
                 }
+                // Esc-equivalent on an empty New map list keeps the current map.
                 self.close_palette(true);
             }
             Some(Row::Ex(a, _)) => {
@@ -1017,6 +1294,18 @@ impl App {
                 if self.can_leave() {
                     self.open(&p);
                 }
+            }
+            Some(Row::Template(i, _)) => {
+                self.close_palette(false);
+                self.start_from_template(&TEMPLATES[i]);
+            }
+            Some(Row::Node(h)) if kind == PaletteKind::LinkTo => {
+                self.close_palette(true);
+                self.checkpoint();
+                let added = self.doc.toggle_link(origin, h.id);
+                self.touched();
+                let name = self.doc.get(h.id).text.clone();
+                self.info(if added { format!("Linked to \"{name}\". Space L and the same node removes it.") } else { format!("Removed the link to \"{name}\".") });
             }
             Some(Row::Node(h)) => {
                 if kind == PaletteKind::MoveTo {
@@ -1061,6 +1350,20 @@ impl App {
         }
     }
 
+    /// Where a visual export of this map goes.
+    pub fn export_path(&self, f: ExportFormat) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_extension(f.ext()))
+    }
+
+    /// The node the open palette acts on (for Move to and Link to).
+    pub fn palette_origin(&self) -> Option<NodeId> {
+        self.palette.as_ref().map(|p| p.origin)
+    }
+
+    pub fn is_linked(&self, a: NodeId, b: NodeId) -> bool {
+        self.doc.links.iter().any(|l| (l.from == a && l.to == b) || (l.from == b && l.to == a))
+    }
+
     pub fn is_search_hit(&self, id: NodeId) -> bool {
         self.search.as_ref().map(|s| s.hits.contains(&id)).unwrap_or(false)
     }
@@ -1084,16 +1387,19 @@ mod tests {
     use crate::layout::tests::Stub;
 
     fn typ(app: &mut App, s: &str) {
+        // Like the platform: try the key first, and insert text if it was not used.
         for ch in s.chars() {
             let t = ch.to_string();
             let key = if ch == ' ' { "space".to_string() } else { t.clone() };
-            app.key(&key, Some(&t));
+            if !app.key(&key) {
+                app.insert_text(&t);
+            }
             app.relayout(&Stub);
         }
     }
     fn k(app: &mut App, keys: &str) {
         for key in keys.split(' ') {
-            app.key(key, None);
+            app.key(key);
             app.relayout(&Stub);
         }
     }
@@ -1324,6 +1630,155 @@ mod tests {
         typ(&mut a, "q!");
         k(&mut a, "enter");
         assert!(a.quit);
+    }
+
+    #[test]
+    fn insert_mode_leaves_plain_keys_to_the_input_method() {
+        let mut a = App::new(None);
+        assert_eq!(a.mode, Mode::Insert);
+        assert!(!a.key("x"), "plain characters are not consumed");
+        assert!(!a.key("alt-e"), "option-key characters are not consumed");
+        assert!(a.key("backspace"));
+        a.insert_text("é");
+        assert_eq!(a.doc.get(a.doc.root).text, "é");
+        k(&mut a, "escape");
+        assert!(a.key("x"), "Normal mode consumes everything");
+    }
+
+    #[test]
+    fn templates_set_type_and_branches() {
+        let mut a = App::new(None);
+        k(&mut a, "escape space n");
+        assert_eq!(a.palette.as_ref().unwrap().kind, PaletteKind::NewMap);
+        typ(&mut a, "fishb");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.layout, LayoutKind::Fishbone);
+        assert_eq!(a.doc.get(a.doc.root).children.len(), 6);
+        assert_eq!(a.mode, Mode::Insert, "root ready for the problem statement");
+        typ(&mut a, "Late deliveries");
+        k(&mut a, "escape space l k");
+        assert_eq!(a.doc.layout, LayoutKind::Board, "switch type in place");
+    }
+
+    #[test]
+    fn template_keeps_a_new_file_path() {
+        let dir = tmpdir();
+        let p = dir.join("plan.mind");
+        let mut a = App::new(None);
+        a.open_initial(&p);
+        k(&mut a, "escape space n");
+        typ(&mut a, "board");
+        k(&mut a, "enter");
+        assert_eq!(a.path.as_deref(), Some(p.as_path()));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn links_via_palette() {
+        let mut a = built();
+        k(&mut a, "g g l space L");
+        typ(&mut a, "recent");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.links.len(), 1);
+        k(&mut a, "space L");
+        typ(&mut a, "recent");
+        k(&mut a, "enter");
+        assert!(a.doc.links.is_empty(), "same target again removes it");
+        k(&mut a, "u");
+        assert_eq!(a.doc.links.len(), 1, "undoable");
+    }
+
+    #[test]
+    fn mouse_click_double_click_and_badge() {
+        let mut a = built();
+        let storage = a.doc.get(a.doc.root).children[0];
+        a.click(Some(storage), 1, false);
+        assert_eq!(a.selected, storage);
+        a.click(Some(storage), 1, true);
+        assert!(a.doc.get(storage).folded);
+        a.click(Some(storage), 2, false);
+        assert_eq!(a.mode, Mode::Insert);
+        // clicking elsewhere commits the edit
+        a.insert_text("!");
+        a.click(None, 1, false);
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(a.doc.get(storage).text, "Storage!");
+    }
+
+    #[test]
+    fn drag_and_drop() {
+        let mut a = built();
+        let storage = a.doc.get(a.doc.root).children[0];
+        let kids = a.doc.get(storage).children.clone(); // Autosave, Recent files
+        a.drop_node(kids[1], kids[0], DropPos::Before);
+        assert_eq!(a.doc.get(storage).children, vec![kids[1], kids[0]]);
+        a.drop_node(kids[1], kids[0], DropPos::After);
+        assert_eq!(a.doc.get(storage).children, vec![kids[0], kids[1]]);
+        a.drop_node(kids[1], kids[0], DropPos::Child);
+        assert_eq!(a.doc.get(kids[1]).parent, Some(kids[0]));
+        a.drop_node(storage, kids[1], DropPos::Child);
+        assert!(matches!(a.message, Some((_, Tone::Error, _))), "no dropping into own branch");
+        k(&mut a, "u");
+        assert_eq!(a.doc.get(kids[1]).parent, Some(storage));
+    }
+
+    #[test]
+    fn alt_keys_follow_the_diagram_axis() {
+        let mut a = built();
+        a.doc.layout = LayoutKind::OrgChart;
+        a.relayout(&Stub);
+        let storage = a.doc.get(a.doc.root).children[0];
+        let kids = a.doc.get(storage).children.clone();
+        a.select(kids[0]);
+        a.relayout(&Stub);
+        // kids of Storage are stacked leaves (vertical) in an org chart
+        k(&mut a, "alt-j");
+        assert_eq!(a.doc.get(storage).children, vec![kids[1], kids[0]]);
+        // top-level boxes sit side by side: alt-l reorders them
+        let other = a.doc.add_child(a.doc.root, "Other");
+        a.relayout(&Stub);
+        a.select(storage);
+        k(&mut a, "alt-l");
+        assert_eq!(a.doc.get(a.doc.root).children, vec![other, storage]);
+    }
+
+    #[test]
+    fn visual_export_requests_and_print() {
+        let mut a = built();
+        k(&mut a, "space e p");
+        assert!(a.visual_job.is_none(), "needs a file first");
+        a.path = Some(PathBuf::from("/tmp/x.mind"));
+        k(&mut a, "space e p");
+        assert_eq!(a.visual_job, Some(VisualJob { format: ExportFormat::Png, print: false }));
+        assert_eq!(a.export_path(ExportFormat::Png), Some(PathBuf::from("/tmp/x.png")));
+        a.visual_job = None;
+        k(&mut a, "space P");
+        assert_eq!(a.visual_job, Some(VisualJob { format: ExportFormat::Pdf, print: true }));
+    }
+
+    #[test]
+    fn windows_and_quit_all() {
+        let mut a = built();
+        k(&mut a, ":");
+        typ(&mut a, "win ~/maps/other.mind");
+        k(&mut a, "enter");
+        assert!(a.new_window.as_ref().unwrap().as_ref().unwrap().ends_with("maps/other.mind"));
+        k(&mut a, "cmd-q");
+        assert!(a.quit_app);
+    }
+
+    #[test]
+    fn unsaved_untitled_work_is_recovered_on_quit() {
+        let dir = tmpdir();
+        let mut a = App::new(Some(dir.clone()));
+        typ(&mut a, "Keep me");
+        k(&mut a, "tab");
+        typ(&mut a, "child");
+        let p = a.save_for_quit().expect("recovered");
+        assert!(p.starts_with(dir.join("recovered")));
+        assert_eq!(Doc::load(&p).unwrap().get(NodeId(0)).text, "Keep me");
+        assert_eq!(a.recent.first(), Some(&p));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

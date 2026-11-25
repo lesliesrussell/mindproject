@@ -1,0 +1,70 @@
+{
+  "format": "mindproject/1",
+  "layout": "balanced",
+  "root": {
+    "id": "dc0272ad",
+    "text": "How mind fits together",
+    "children": [
+      {
+        "id": "37916258",
+        "text": "Drawing",
+        "children": [
+          {
+            "id": "d451e57e",
+            "text": "Layout"
+          },
+          {
+            "id": "fbc8e6e7",
+            "text": "Text measurement"
+          }
+        ]
+      },
+      {
+        "id": "3eb246fd",
+        "text": "Output",
+        "children": [
+          {
+            "id": "97adb7a9",
+            "text": "Export"
+          }
+        ]
+      },
+      {
+        "id": "d57b7684",
+        "text": "Keys",
+        "children": [
+          {
+            "id": "30c71776",
+            "text": "Keymap"
+          },
+          {
+            "id": "c58fc8d1",
+            "text": "Leader panel"
+          },
+          {
+            "id": "b663b2a1",
+            "text": "Help sheet"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "fbc8e6e7",
+      "to": "97adb7a9"
+    },
+    {
+      "from": "30c71776",
+      "to": "c58fc8d1"
+    },
+    {
+      "from": "30c71776",
+      "to": "b663b2a1"
+    },
+    {
+      "from": "d451e57e",
+      "to": "97adb7a9"
+    }
+  ]
+}

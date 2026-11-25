@@ -1,0 +1,54 @@
+{
+  "format": "mindproject/1",
+  "layout": "matrix",
+  "root": {
+    "id": "dd82c474",
+    "text": "What to build next",
+    "children": [
+      {
+        "id": "5a9b8584",
+        "text": "Urgent and important",
+        "children": [
+          {
+            "id": "8b2f2db0",
+            "text": "IME on macOS verified by a CJK user"
+          }
+        ]
+      },
+      {
+        "id": "c8cae305",
+        "text": "Important, not urgent",
+        "children": [
+          {
+            "id": "6121bd01",
+            "text": "Images in nodes"
+          },
+          {
+            "id": "0205e6c6",
+            "text": "Themes"
+          }
+        ]
+      },
+      {
+        "id": "63573f70",
+        "text": "Urgent, not important",
+        "children": [
+          {
+            "id": "20312ff6",
+            "text": "Window position remembered"
+          }
+        ]
+      },
+      {
+        "id": "11317c9d",
+        "text": "Neither",
+        "children": [
+          {
+            "id": "e8bc69dd",
+            "text": "Animated layout transitions"
+          }
+        ]
+      }
+    ]
+  }
+}
