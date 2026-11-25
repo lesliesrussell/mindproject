@@ -1,0 +1,22 @@
+# Rust build output
+/target/
+
+# Temporary files written during an atomic save (.name.mind.tmp)
+*.mind.tmp
+
+# Exports written next to maps you open from inside the repo
+/examples/*.md
+/examples/*.opml
+/examples/*.svg
+/examples/*.png
+/examples/*.pdf
+
+# Files the Claude desktop app drops into connected folders
+/Claude outputs/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

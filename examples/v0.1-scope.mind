@@ -1,0 +1,123 @@
+{
+  "format": "mindproject/1",
+  "layout": "balanced",
+  "root": {
+    "id": "6c8e20e4",
+    "text": "Mindmap app — v0.1",
+    "children": [
+      {
+        "id": "29f29f0e",
+        "text": "Editing",
+        "children": [
+          {
+            "id": "28194171",
+            "text": "Insert child"
+          },
+          {
+            "id": "015606ac",
+            "text": "Insert sibling"
+          },
+          {
+            "id": "fef9e6d9",
+            "text": "Rename in place"
+          },
+          {
+            "id": "6ea40dff",
+            "text": "Move node"
+          },
+          {
+            "id": "59b95195",
+            "text": "Undo / redo"
+          }
+        ]
+      },
+      {
+        "id": "60d9eabc",
+        "text": "Navigation",
+        "children": [
+          {
+            "id": "510d895a",
+            "text": "Move selection by direction"
+          },
+          {
+            "id": "e6c01104",
+            "text": "Jump to node by name"
+          },
+          {
+            "id": "97cdd94d",
+            "text": "Fold / unfold branch"
+          },
+          {
+            "id": "992c35ba",
+            "text": "Zoom to fit"
+          }
+        ]
+      },
+      {
+        "id": "4f552c28",
+        "text": "Storage",
+        "children": [
+          {
+            "id": "96178e3b",
+            "text": ".mind JSON, one file per map",
+            "note": "Nested tree, pretty-printed, empty fields omitted so diffs stay small."
+          },
+          {
+            "id": "71a19274",
+            "text": "Autosave when idle"
+          },
+          {
+            "id": "c53a787d",
+            "text": "Detect external edits and offer reload or keep mine",
+            "note": "Poll the file's modified time. If the map has no unsaved changes, reload quietly. Otherwise show the conflict bar: r reloads, K keeps mine and overwrites."
+          },
+          {
+            "id": "e6de991e",
+            "text": "Recent files"
+          }
+        ]
+      },
+      {
+        "id": "7c9b2348",
+        "text": "Layout",
+        "children": [
+          {
+            "id": "88185eff",
+            "text": "Right tree"
+          },
+          {
+            "id": "edf882ed",
+            "text": "Balanced"
+          },
+          {
+            "id": "8eea1382",
+            "text": "Outline"
+          }
+        ]
+      },
+      {
+        "id": "12b25b4e",
+        "text": "Export",
+        "folded": true,
+        "children": [
+          {
+            "id": "aa9ab9b0",
+            "text": "Markdown outline"
+          },
+          {
+            "id": "9f5d82b8",
+            "text": "OPML"
+          },
+          {
+            "id": "6b10c817",
+            "text": "PNG image"
+          },
+          {
+            "id": "2d8c62a6",
+            "text": "Print"
+          }
+        ]
+      }
+    ]
+  }
+}

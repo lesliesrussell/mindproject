@@ -1,0 +1,31 @@
+[package]
+name = "mindproject"
+version = "0.1.0"
+edition = "2021"
+description = "Keyboard-driven mind mapping for the desktop"
+
+[[bin]]
+name = "mind"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+
+# xattr 0.2.3 (pulled in by gpui's http client) refers to libc::ENOATTR, which
+# newer libc no longer defines on Linux. ENOATTR is ENODATA there.
+[patch.crates-io]
+xattr = { path = "patches/xattr" }
+
+# On macOS, compile GPUI's Metal shaders at runtime so the app builds with the
+# Xcode Command Line Tools alone (no full Xcode install needed).
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
