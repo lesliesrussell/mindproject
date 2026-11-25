@@ -20,3 +20,6 @@
 .vscode/
 *.swp
 *~
+
+# Packaging output (scripts/make-dmg.sh)
+/dist/

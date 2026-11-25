@@ -69,6 +69,7 @@ pub enum PaletteKind {
     NewMap,
     LinkTo,
     Fields,
+    Examples,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -254,6 +255,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "n", label: "New map…", target: act!(Action::NewMap { force: false }) },
                 Item { key: "N", label: "New window", target: act!(Action::NewWindow(None)) },
                 Item { key: "p", label: "Open recent…", target: act!(Action::OpenPalette(PaletteKind::OpenRecent)) },
+                Item { key: "x", label: "Open example…", target: act!(Action::OpenPalette(PaletteKind::Examples)) },
                 Item { key: "P", label: "Print…", target: act!(Action::Print) },
             ],
         },
@@ -435,6 +437,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "saveas", detail: "Save to a new path", keys: ":saveas path", action: || Action::OpenPalette(PaletteKind::SaveAs) },
     Command { name: "edit", detail: "Open a .mind file by path", keys: ":e path", action: || Action::OpenPalette(PaletteKind::Open) },
     Command { name: "open-recent", detail: "Pick from recently opened maps", keys: "Space p", action: || Action::OpenPalette(PaletteKind::OpenRecent) },
+    Command { name: "examples", detail: "Open a copy of one of the bundled example maps", keys: "Space x", action: || Action::OpenPalette(PaletteKind::Examples) },
     Command { name: "new", detail: "Start a new map from a template", keys: "Space n", action: || Action::NewMap { force: false } },
     Command { name: "window", detail: "Open a new window", keys: "Cmd+N", action: || Action::NewWindow(None) },
     Command { name: "reload", detail: "Discard changes and reload from disk", keys: ":e!", action: || Action::Reload },

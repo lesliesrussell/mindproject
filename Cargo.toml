@@ -1,6 +1,6 @@
 [package]
 name = "mindproject"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Keyboard-driven mind mapping for the desktop"
 
@@ -33,3 +33,7 @@ xattr = { path = "patches/xattr" }
 # Xcode Command Line Tools alone (no full Xcode install needed).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+
+[profile.release]
+strip = true
+lto = "thin"

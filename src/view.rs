@@ -1341,6 +1341,7 @@ impl MindView {
             PaletteKind::SaveAs => "Save as",
             PaletteKind::NewMap => "New map",
             PaletteKind::Fields => "Field",
+            PaletteKind::Examples => "Example",
         };
         let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
         let count = match pal.kind {
@@ -1399,6 +1400,7 @@ impl MindView {
                 PaletteKind::FullText => "No title or note contains every word.",
                 PaletteKind::OpenRecent | PaletteKind::Open => "No recent map matches.",
                 PaletteKind::NewMap => "No template matches.",
+                PaletteKind::Examples if app.examples.is_none() => "This build has no examples folder next to it.",
                 _ => "No node matches.",
             };
             body = body.child(div().px(px(16.)).py(px(10.)).text_color(c(SHEET_MUTED)).child(what));
@@ -1414,6 +1416,7 @@ impl MindView {
                 (Row::Node(_), _) => "Nodes",
                 (Row::Path(..), _) => "Recent maps",
                 (Row::Field(..), _) => "Fields of this node",
+                (Row::Example(..), _) => "Examples (opened as a copy you can edit)",
             };
             if section != last_section {
                 body = body.child(div().px(px(16.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(SHEET_MUTED)).child(section.to_uppercase()));
@@ -1441,6 +1444,11 @@ impl MindView {
                 Row::Field(name, marks, value) => r
                     .child(div().flex_none().w(px(160.)).child(styled(name, marks, mark)))
                     .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(if value.is_empty() { "empty".to_string() } else { value.clone() })),
+                Row::Example(p, marks, title, kind) => {
+                    let file = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                    r.child(div().flex_none().max_w(px(300.)).truncate().child(styled(title, marks, mark)))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(format!("{kind} · {file}")))
+                }
                 Row::Template(ti, marks) => {
                     let t = &TEMPLATES[*ti];
                     r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(SHEET_MUTED)).child(t.detail))
@@ -1586,6 +1594,7 @@ impl MindView {
                 Some(PaletteKind::LinkTo) => ("LINK", ORANGE),
                 Some(PaletteKind::NewMap) => ("NEW", PURPLE),
                 Some(PaletteKind::Fields) => ("FIELD", TEAL),
+                Some(PaletteKind::Examples) => ("OPEN", PURPLE),
                 _ => ("COMMAND", PURPLE),
             },
         };

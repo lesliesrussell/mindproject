@@ -17,6 +17,32 @@ two nodes and named fields (status, owner, due…) on any node. Each map is one 
 | ![Outline document](docs/screenshots/document.png) | ![Tree table](docs/screenshots/tree-table.png) |
 | ![Bracket](docs/screenshots/bracket.png) | ![Radial tree](docs/screenshots/radial.png) |
 
+## Install on macOS
+
+Build a drag-to-install disk image on your Mac (needs Rust and the Xcode Command Line Tools;
+no Apple Developer account, nothing is signed):
+
+```sh
+scripts/make-dmg.sh               # this Mac's architecture
+scripts/make-dmg.sh --universal   # one app for Apple Silicon and Intel
+```
+
+This writes `dist/mind.app` and `dist/mind-<version>.dmg`. The disk image holds the app, an
+Applications shortcut, an Examples folder and a read-me. Open it and drag mind to Applications.
+
+The app is not notarized. A disk image you built yourself opens without warnings on the same
+Mac. If you send it to someone else, macOS blocks the first open; `Read Me.txt` in the disk
+image explains the one-time "Open Anyway" step (System Settings › Privacy & Security), or run
+`xattr -dr com.apple.quarantine /Applications/mind.app`. If a downloaded copy reports that mind
+"is damaged", rebuild with `--adhoc`, which adds an ad-hoc signature (no account or certificate).
+
+Once installed, `.mind` files open in mind from Finder (double-click, or drag onto the Dock
+icon), and the menu bar has Quit, New Window and Open Example.
+
+**Examples** are installed inside the app. Press `Space x` (or File › Open Example…) to open
+one: mind copies it to `~/Documents/mind examples/` first, so you edit your own copy and the
+originals stay as they were. Opening the same example again reopens your copy.
+
 ## Build and run
 
 Requires stable Rust (1.85 or newer).
@@ -113,7 +139,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
 `o` outline view · `l` map type… · `/` search all text · `w` save · `e` export… · `n` new map… ·
-`N` new window · `p` open recent… · `P` print… · `?` all keys.
+`N` new window · `p` open recent… · `x` open example… · `P` print… · `?` all keys.
 
 ## Mouse
 
@@ -199,8 +225,11 @@ macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 | `src/export.rs` | SVG from the layout; PNG and PDF from the SVG |
 | `src/theme.rs` | Colors and bundled fonts, shared by the window and the exporters |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
+| `src/main.rs` | Startup, menu bar, files opened from Finder |
+| `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
+| `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 69 tests: the format, every layout (no overlapping nodes in any type, folded
+`cargo test` runs 71 tests: the format, every layout (no overlapping nodes in any type, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
 (building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,

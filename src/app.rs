@@ -37,6 +37,8 @@ pub enum Row {
     Template(usize, Vec<usize>),
     /// A field of the palette's node: name, marks, current value.
     Field(String, Vec<usize>, String),
+    /// A bundled example: file, marks on its title, title, map type name.
+    Example(PathBuf, Vec<usize>, String, &'static str),
 }
 
 pub struct Palette {
@@ -102,6 +104,10 @@ pub struct App {
     pub new_window: Option<Option<PathBuf>>,
     pub visual_job: Option<VisualJob>,
     config_dir: Option<PathBuf>,
+    /// Bundled examples (None when the app has none, e.g. a bare binary).
+    pub examples: Option<PathBuf>,
+    /// Where example copies go.
+    pub example_copies: PathBuf,
 }
 
 /// Starting points offered by "New map".
@@ -215,6 +221,48 @@ pub fn display_path(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// Where the bundled example maps are: next to the binary inside a macOS
+/// app bundle (Contents/Resources/examples), in a Unix-style install
+/// (share/mind/examples), or in the source tree when run with cargo.
+pub fn examples_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("MIND_EXAMPLES_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    [bin.join("../Resources/examples"), bin.join("../share/mind/examples"), bin.join("../../examples")]
+        .into_iter()
+        .find(|p| p.is_dir())
+        .and_then(|p| p.canonicalize().ok())
+}
+
+/// Where opened examples are copied so they can be edited and autosaved.
+pub fn example_copies_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let docs = home.join("Documents");
+    if docs.is_dir() {
+        docs.join("mind examples")
+    } else {
+        home.join("mind examples")
+    }
+}
+
+/// Example files with their title and map type, sorted by title.
+pub fn list_examples(dir: &Path) -> Vec<(PathBuf, String, LayoutKind)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut out: Vec<(PathBuf, String, LayoutKind)> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map(|x| x == "mind").unwrap_or(false))
+        .filter_map(|p| {
+            let d = Doc::load(&p).ok()?;
+            let title = d.get(d.root).text.clone();
+            Some((p, title, d.layout))
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out
+}
+
 pub fn default_config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MIND_CONFIG_DIR") {
         return Some(PathBuf::from(d));
@@ -273,6 +321,8 @@ impl App {
             new_window: None,
             visual_job: None,
             config_dir,
+            examples: examples_dir(),
+            example_copies: example_copies_dir(),
         };
         app.load_recent();
         app.begin_edit(EditTarget::Title(root), true, false);
@@ -919,6 +969,32 @@ impl App {
         }
     }
 
+    /// Open an example by copying it out of the app first, so the bundled
+    /// original is never modified. An existing copy is reopened, not replaced.
+    pub fn open_example(&mut self, src: &Path) {
+        if !self.can_leave() {
+            return;
+        }
+        let Some(name) = src.file_name() else { return };
+        let dest = self.example_copies.join(name);
+        if !dest.exists() {
+            let copied = std::fs::create_dir_all(&self.example_copies).and_then(|_| std::fs::copy(src, &dest));
+            if let Err(e) = copied {
+                self.error(format!("Could not copy the example to {}: {e}", display_path(&self.example_copies)));
+                return;
+            }
+        }
+        self.open(&dest);
+        if self.path.as_deref() == Some(dest.as_path()) {
+            self.info(format!("Opened your copy in {}. Changes save there.", display_path(&self.example_copies)));
+        }
+    }
+
+    /// True for a fresh untitled window nobody has typed in yet.
+    pub fn is_blank(&self) -> bool {
+        self.path.is_none() && !self.dirty && self.doc.len() == 1 && self.doc.get(self.doc.root).text.trim().is_empty()
+    }
+
     /// Replace the map with a fresh one from a template, root in Insert mode.
     pub fn start_from_template(&mut self, t: &Template) {
         self.cancel_edit();
@@ -1319,6 +1395,16 @@ impl App {
                     rows.push(Row::Ex(Action::AddField(q.trim().to_string()), format!("Add field \"{}\"", q.trim())));
                 }
             }
+            PaletteKind::Examples => {
+                if let Some(dir) = &self.examples {
+                    for (p, title, kind) in list_examples(dir) {
+                        if let Some(f) = search::fuzzy(&q, &format!("{title} {}", kind.name())) {
+                            let marks = f.indices.into_iter().filter(|i| *i < title.chars().count()).collect();
+                            rows.push(Row::Example(p, marks, title, kind.name()));
+                        }
+                    }
+                }
+            }
             PaletteKind::LinkTo => {
                 let hits = if q.trim().is_empty() {
                     self.doc.preorder().into_iter().take(200).map(|id| NodeHit { id, score: 0, title_marks: vec![], snippet: None }).collect()
@@ -1482,6 +1568,10 @@ impl App {
                 self.selected = origin;
                 self.checkpoint();
                 self.begin_field_edit(origin, &name, false);
+            }
+            Some(Row::Example(p, ..)) => {
+                self.close_palette(false);
+                self.open_example(&p);
             }
             Some(Row::Template(i, _)) => {
                 self.close_palette(false);
@@ -2090,6 +2180,36 @@ mod tests {
         a.set_cursor(999);
         a.insert_text("!");
         assert_eq!(a.doc.get(a.doc.root).text, "PlXan!");
+    }
+
+    #[test]
+    fn examples_open_as_copies() {
+        let src = tmpdir();
+        let copies = tmpdir().join("copies");
+        let mut d = Doc::new("Example board");
+        d.layout = LayoutKind::Board;
+        d.save(&src.join("board.mind")).unwrap();
+        std::fs::write(src.join("notes.txt"), "not a map").unwrap();
+        let mut a = App::new(None);
+        a.examples = Some(src.clone());
+        a.example_copies = copies.clone();
+        k(&mut a, "escape space x");
+        let pal = a.palette.as_ref().unwrap();
+        assert_eq!(pal.rows.len(), 1, "only .mind files are listed");
+        assert!(matches!(&pal.rows[0], Row::Example(_, _, t, "Board") if t == "Example board"));
+        k(&mut a, "enter");
+        assert_eq!(a.path.as_deref(), Some(copies.join("board.mind").as_path()));
+        // edit and save the copy; reopening keeps the edit and the original is untouched
+        k(&mut a, "g g S");
+        typ(&mut a, "Mine");
+        k(&mut a, "escape");
+        a.save();
+        a.apply(Action::NewMap { force: true });
+        k(&mut a, "escape");
+        a.open_example(&src.join("board.mind"));
+        assert_eq!(a.doc.get(a.doc.root).text, "Mine");
+        assert_eq!(Doc::load(&src.join("board.mind")).unwrap().get(NodeId(0)).text, "Example board");
+        std::fs::remove_dir_all(src).ok();
     }
 
     #[test]

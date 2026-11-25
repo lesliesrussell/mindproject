@@ -1,0 +1,34 @@
+mind — keyboard-first mind maps and diagrams
+
+INSTALL
+Drag "mind" onto the Applications folder in this window.
+
+FIRST OPEN
+This copy of mind is not signed or notarized by Apple (it is built without an
+Apple Developer account). If you built this disk image on this Mac, mind opens
+normally. If the disk image was downloaded or sent to you, macOS blocks the
+first open:
+
+  macOS 15 (Sequoia) and later:
+    1. Open mind. When macOS says it cannot verify the app, click Done.
+    2. Open System Settings > Privacy & Security.
+    3. Scroll to the message about mind and click "Open Anyway", then confirm.
+
+  macOS 14 and earlier:
+    Control-click mind in Applications, choose Open, then click Open.
+
+  Or, in Terminal (any version):
+    xattr -dr com.apple.quarantine /Applications/mind.app
+
+You only need to do this once.
+
+EXAMPLES
+The Examples folder here has a sample map of every type. You can copy it
+anywhere and double-click a file to open it.
+Inside the app, press Space x (or choose File > Open Example…) to open an
+example: mind copies it to "Documents/mind examples" first, so you can edit
+and keep your copy while the original stays as it was.
+
+FIRST STEPS
+Press ? in the app for every key. Space shows the keys that come next,
+: opens the command palette, / finds a node by name.
