@@ -271,7 +271,7 @@ the size), and each edit is one command. It compiles the app's own `src/doc.rs`,
 writes is exactly what the app writes. It has no GUI dependencies and builds in seconds:
 
 ```sh
-cargo install --path cli          # puts mindctl in ~/.cargo/bin
+cargo install --path cli --root ~/.local   # puts mindctl in ~/.local/bin
 scripts/mindctl --help            # or run it from the checkout; builds into .tools/ when needed
 ```
 
@@ -279,9 +279,12 @@ The macOS app bundle also carries it (`scripts/make-dmg.sh` builds both). After 
 app, link it onto your PATH once:
 
 ```sh
-sudo mkdir -p /usr/local/bin
-sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl
+mkdir -p ~/.local/bin
+ln -sf /Applications/mind.app/Contents/MacOS/mindctl ~/.local/bin/mindctl
 ```
+
+`~/.local/bin` is not on the macOS PATH by default; if `mindctl` isn't found, add
+`export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`.
 
 ```sh
 mindctl examples                                  # list maps in a folder

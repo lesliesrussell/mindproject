@@ -36,10 +36,14 @@ Press ? in the app for every key. Space shows the keys that come next,
 COMMAND LINE
 mind includes mindctl, which reads and edits .mind files from Terminal (handy
 for scripts and AI assistants). To make it available as "mindctl", run once
-after dragging mind to Applications:
+in Terminal after dragging mind to Applications:
 
-  sudo mkdir -p /usr/local/bin
-  sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl
+  mkdir -p ~/.local/bin
+  ln -sf /Applications/mind.app/Contents/MacOS/mindctl ~/.local/bin/mindctl
+
+If ~/.local/bin is not on your PATH yet, add it (then open a new Terminal):
+
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 
 Then try: mindctl --help
 The link points into the app, so updating mind updates mindctl too. If macOS

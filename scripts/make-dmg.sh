@@ -130,4 +130,4 @@ echo "Open the disk image and drag mind to Applications. To install from here in
 echo "  ditto \"$APP\" /Applications/mind.app"
 echo
 echo "Command line (once, after installing the app):"
-echo "  sudo mkdir -p /usr/local/bin && sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl"
+echo "  mkdir -p ~/.local/bin && ln -sf /Applications/mind.app/Contents/MacOS/mindctl ~/.local/bin/mindctl"
