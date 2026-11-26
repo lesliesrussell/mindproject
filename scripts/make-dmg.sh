@@ -7,7 +7,8 @@
 #   scripts/make-dmg.sh --adhoc       # also add an ad-hoc signature (see below)
 #   scripts/make-dmg.sh --skip-build  # package the existing release binary
 #
-# Output: dist/mind.app and dist/mind-<version>.dmg
+# Output: dist/mind.app and dist/mind-<version>.dmg. The app bundle also holds
+# mindctl, the command-line editor, at mind.app/Contents/MacOS/mindctl.
 #
 # --adhoc runs `codesign --sign -`, which needs no account or certificate. It
 # is optional: on Apple Silicon the Rust linker already ad-hoc signs the
@@ -54,31 +55,38 @@ step() { printf '\n==> %s\n' "$1"; }
 # ---- build ------------------------------------------------------------------
 if [ "$UNIVERSAL" = 1 ]; then
   BIN="$ROOT/target/universal/mind"
+  CTL="$ROOT/target/universal/mindctl"
   if [ "$BUILD" = 1 ]; then
     step "Building mind $VERSION for Apple Silicon and Intel"
     rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
-    cargo build --release --target aarch64-apple-darwin
-    cargo build --release --target x86_64-apple-darwin
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+      cargo build --release --target "$t" -p mindproject -p mindctl
+    done
     mkdir -p "$(dirname "$BIN")"
-    lipo -create -output "$BIN" \
-      target/aarch64-apple-darwin/release/mind \
-      target/x86_64-apple-darwin/release/mind
+    for b in mind mindctl; do
+      lipo -create -output "$ROOT/target/universal/$b" \
+        "target/aarch64-apple-darwin/release/$b" \
+        "target/x86_64-apple-darwin/release/$b"
+    done
   fi
 else
   BIN="$ROOT/target/release/mind"
+  CTL="$ROOT/target/release/mindctl"
   if [ "$BUILD" = 1 ]; then
     step "Building mind $VERSION"
-    cargo build --release
+    cargo build --release -p mindproject -p mindctl
   fi
 fi
 [ -x "$BIN" ] || { echo "No binary at $BIN. Run without --skip-build." >&2; exit 1; }
+[ -x "$CTL" ] || { echo "No binary at $CTL. Run without --skip-build." >&2; exit 1; }
 
 # ---- app bundle ---------------------------------------------------------------
 step "Assembling mind.app"
 rm -rf "$APP" "$DIST/dmg" "$DMG"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/examples"
 cp "$BIN" "$APP/Contents/MacOS/mind"
-chmod 755 "$APP/Contents/MacOS/mind"
+cp "$CTL" "$APP/Contents/MacOS/mindctl"
+chmod 755 "$APP/Contents/MacOS/mind" "$APP/Contents/MacOS/mindctl"
 sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 printf 'APPL????' > "$APP/Contents/PkgInfo"
@@ -120,3 +128,6 @@ fi
 echo
 echo "Open the disk image and drag mind to Applications. To install from here instead:"
 echo "  ditto \"$APP\" /Applications/mind.app"
+echo
+echo "Command line (once, after installing the app):"
+echo "  sudo mkdir -p /usr/local/bin && sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl"

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Run mindctl from this checkout, building it first if it is missing or older
+# than its source. Builds go in .tools/<os>-<cpu>/ (git-ignored), apart from
+# target/, so a Linux build never disturbs the macOS one or the other way round.
+#
+#   scripts/mindctl examples/v0.3-tracker.mind -d 1
+set -e
+root="$(cd "$(dirname "$0")/.." && pwd)"
+dir="$root/.tools/$(uname -s)-$(uname -m)"
+bin="$dir/mindctl"
+stale=0
+[ -x "$bin" ] || stale=1
+for src in "$root/src/doc.rs" "$root/cli/src/main.rs" "$root/cli/Cargo.toml"; do
+  [ "$src" -nt "$bin" ] && stale=1
+done
+if [ "$stale" = 1 ]; then
+  command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "mindctl: building it needs Rust (https://rustup.rs)" >&2
+    exit 1
+  fi
+  CARGO_TARGET_DIR="$dir/target" cargo build -q --release -p mindctl --manifest-path "$root/Cargo.toml" >&2
+  cp "$dir/target/release/mindctl" "$bin"
+  chmod 755 "$bin"
+fi
+exec "$bin" "$@"

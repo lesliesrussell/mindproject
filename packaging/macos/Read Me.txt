@@ -32,3 +32,15 @@ and keep your copy while the original stays as it was.
 FIRST STEPS
 Press ? in the app for every key. Space shows the keys that come next,
 : opens the command palette, / finds a node by name.
+
+COMMAND LINE
+mind includes mindctl, which reads and edits .mind files from Terminal (handy
+for scripts and AI assistants). To make it available as "mindctl", run once
+after dragging mind to Applications:
+
+  sudo mkdir -p /usr/local/bin
+  sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl
+
+Then try: mindctl --help
+The link points into the app, so updating mind updates mindctl too. If macOS
+says mindctl cannot be verified, run the xattr command under FIRST OPEN.

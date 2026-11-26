@@ -1,6 +1,9 @@
 # Rust build output
 /target/
 
+# mindctl builds made by scripts/mindctl, one folder per OS and CPU
+/.tools/
+
 # Temporary files written during an atomic save (.name.mind.tmp)
 *.mind.tmp
 

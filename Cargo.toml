@@ -8,6 +8,10 @@ description = "Keyboard-driven mind mapping for the desktop"
 name = "mind"
 path = "src/main.rs"
 
+# cli/ is mindctl, the command-line editor for .mind files (no GUI deps).
+[workspace]
+members = ["cli"]
+
 [dependencies]
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }

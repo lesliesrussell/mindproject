@@ -263,6 +263,49 @@ puts unsaved untitled maps in `recovered/` in the settings folder, where Open re
 (`Space p`) lists them. The settings folder is `~/Library/Application Support/mindproject` on
 macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 
+## Command line (mindctl)
+
+`mindctl` reads and edits maps from a terminal, a script or an AI agent, without opening the
+app. It prints a map as an indented outline with short ids instead of JSON (about a quarter of
+the size), and each edit is one command. It compiles the app's own `src/doc.rs`, so what it
+writes is exactly what the app writes. It has no GUI dependencies and builds in seconds:
+
+```sh
+cargo install --path cli          # puts mindctl in ~/.cargo/bin
+scripts/mindctl --help            # or run it from the checkout; builds into .tools/ when needed
+```
+
+The macOS app bundle also carries it (`scripts/make-dmg.sh` builds both). After installing the
+app, link it onto your PATH once:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -sf /Applications/mind.app/Contents/MacOS/mindctl /usr/local/bin/mindctl
+```
+
+```sh
+mindctl examples                                  # list maps in a folder
+mindctl examples/v0.3-tracker.mind -d 1           # outline, one level deep
+mindctl map.mind add root Ship it -f Status=Todo  # prints the new node's id
+mindctl map.mind edit 9e0 -t "Editing (done)" -f Owner=Leslie
+mindctl map.mind mv 9e0 f88 --at 0
+printf 'Goals\n  Fast\n  | under 1s\n' | mindctl map.mind paste root
+printf 'add root Risks\nadd $ Scope creep\nrm 3f4\n' | mindctl map.mind batch
+```
+
+```
+@ layout=tree-table cols=Status,Owner,Due
+ca9 v0.3
+  9e0 Editing {Status=Done}
+    531 Click places the caret {Due=Nov 25; Owner=Claude; Status=Done}
+```
+
+An id is the shortest unique prefix of the node's stored id (at least three characters); any
+unique prefix, `root`, a node's exact text, or `$` (the node added last in this call) works
+as input. `batch` applies one command per line and saves once; if any line fails, nothing is
+saved. `paste` adds subtrees from the same outline format without ids. `mindctl --help` lists
+every command. If the map is open in the app with no unsaved changes, the app reloads it.
+
 ## Code
 
 | File | |
@@ -276,6 +319,7 @@ macOS and `~/.config/mindproject` elsewhere (override with `MIND_CONFIG_DIR`).
 | `src/theme.rs` | The 22 themes, current theme, bundled fonts; shared by the window and the exporters |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
+| `cli/` | `mindctl`, the command-line reader and editor (uses `src/doc.rs`) |
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
