@@ -744,6 +744,7 @@ fn kc(label: &str) -> gpui::Div {
 fn key_token(label: &str) -> String {
     match label {
         "Esc" => "escape".into(),
+        "Enter" => "enter".into(),
         o => o.to_string(),
     }
 }
@@ -1064,6 +1065,18 @@ impl MindView {
                 node_shapes.push((Shape { segs: dot.segs.iter().map(to_screen_seg).collect(), ..dot }, a * (1.0 - la)));
             }
         }
+        // Claude: its pending edits are tinted; nodes it wrote carry a small mark.
+        for p in &disp.nodes {
+            if app.ai_review.as_ref().map(|r| r.nodes.contains(&p.id)).unwrap_or(false) {
+                let t = shape::review_tint(p);
+                node_shapes.push((Shape { segs: t.segs.iter().map(to_screen_seg).collect(), ..t }, 0.2));
+            }
+            if app.doc.get(p.id).ai && label_a(p) > 0.5 {
+                let m = shape::ai_mark(p, 3.0 / z);
+                node_shapes.push((Shape { segs: m.segs.iter().map(to_screen_seg).collect(), ..m }, motion.alpha(p.id)));
+            }
+        }
+
         // The selection marker: a tint over the node and a ring around it.
         let show_sel = app.mode != Mode::Palette || matches!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo));
         if show_sel && app.editing_title().is_none() && !(app.doc.layout == crate::doc::LayoutKind::TreeTable && app.col > 0) {
@@ -1383,6 +1396,16 @@ impl MindView {
                 d = d.child(div().ml_auto().child("Finish editing first: Esc"));
             }
             d
+        } else if app.ai_review.is_some() {
+            let n = app.ai_review.as_ref().map(|r| r.nodes.len()).unwrap_or(0);
+            base(*bottom)
+                .bg(c(th().surface))
+                .border_color(c(th().accent()))
+                .text_color(c(th().ink))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(th().accent())).child("Claude"))
+                .child(div().ml(px(10.)).child(if n == 0 { "removed nodes".to_string() } else { format!("{n} node{} added or changed, highlighted", if n == 1 { "" } else { "s" }) }))
+                .child(key("Enter", "keep"))
+                .child(key("Esc", "undo"))
         } else if let Some(msg) = &app.banner {
             base(*bottom).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(msg.clone())).child(key("Esc", "dismiss"))
         } else {
@@ -1468,6 +1491,7 @@ impl MindView {
             PaletteKind::Fields => "Field",
             PaletteKind::Examples => "Example",
             PaletteKind::Themes => "Theme",
+            PaletteKind::AskClaude => "Ask Claude",
         };
         let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
         let count = match pal.kind {
@@ -1681,6 +1705,44 @@ impl MindView {
 
     fn render_note(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let app = &self.app;
+        // Claude's answer takes the note's place until Esc.
+        if let (Some(reply), None, None) = (&app.ai_reply, app.editing_note(), app.editing_field()) {
+            let mut body = div().flex().flex_col().gap(px(6.)).text_color(c(th().ink));
+            for para in reply.split("\n") {
+                body = body.child(div().child(para.to_string()));
+            }
+            return Some(
+                div()
+                    .absolute()
+                    .left(px(20.))
+                    .bottom(px(bottom + 16.))
+                    .w(px(460.))
+                    .max_h(px(320.))
+                    .overflow_hidden()
+                    .bg(c(th().surface))
+                    .border_2()
+                    .border_color(c(th().accent()))
+                    .rounded(px(6.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .occlude()
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(th().accent()))
+                            .child("CLAUDE")
+                            .child(div().ml_auto().text_color(c(th().muted)).font_weight(FontWeight::NORMAL).child("Esc closes")),
+                    )
+                    .child(body),
+            );
+        }
         let in_table = app.doc.layout == crate::doc::LayoutKind::TreeTable && !app.outline;
         let field = app.editing_field().filter(|_| !in_table).map(|(f, ed)| (f.name.clone(), ed.clone()));
         // A document shows notes inline; only the editor needs the panel.

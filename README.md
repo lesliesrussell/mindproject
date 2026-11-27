@@ -157,6 +157,29 @@ Paper and Night Shift cut glare and blue light for long sessions and late hours.
 comfort; the evidence that screen blue light itself harms eyes is weak, so they make no medical
 claim.
 
+## Ask Claude
+
+`Space q` (or `:ask QUESTION`) asks Claude about the selected node: "what's missing here?",
+"break this into steps", "add risks with a note on each", or a plain question. Claude sees the
+top of the map, the path to the node and the node's whole branch, as the same compact outline
+`mindctl` prints, and answers in a small line language (`say`, `add`, `sib`, `edit`, `mv`,
+`rm`, `link`). Its edits arrive in one step, highlighted, with a bar: `Enter` keeps them, `Esc`
+undoes them all (`u` would too), and carrying on keeps them. What Claude says appears in a
+panel until `Esc`. Nodes Claude wrote carry a small spark until you rename them. While it
+thinks, the status line counts the seconds; `Esc` stops it.
+
+How mind reaches Claude (`:claude` shows it, saved in settings):
+
+- `:claude code` (default) runs Claude Code (`claude -p`) in the background, on the Claude plan
+  you are logged in with. It runs in an empty folder with no tools, and without
+  `ANTHROPIC_API_KEY`, so it never switches to API billing. mind looks for `claude` on your PATH
+  and in the usual install places; `:claude path /path/to/claude` sets it.
+- `:claude api` calls the Claude API with `curl`, using a key from the macOS Keychain. Add the
+  key once in Terminal (it prompts for it, so it never lands in your shell history):
+  `security add-generic-password -s mind -a anthropic-api-key -w`
+- `:claude model NAME` picks the model (`sonnet`, `opus`, a full model id); `:claude model
+  default` goes back to the default.
+
 ## Motion and focus
 
 The window animates: the view glides and zooms to the node you move to, nodes slide to their
@@ -236,7 +259,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
-`o` outline view · `l` map type… · `/` search all text · `T` theme… · `S` node style… · `h` focus · `w` save · `e` export… · `n` new map… ·
+`o` outline view · `l` map type… · `/` search all text · `T` theme… · `S` node style… · `h` focus · `q` ask Claude · `w` save · `e` export… · `n` new map… ·
 `N` new window · `p` open recent… · `x` open example… · `P` print… · `?` all keys.
 
 ## Mouse
@@ -377,6 +400,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `src/export.rs` | SVG from the layout; PNG and PDF from the SVG |
 | `src/theme.rs` | The 22 themes, current theme, node style, bundled fonts; shared by the window and the exporters |
 | `src/shape.rs` | Outlines for the drawn node styles (ellipse, underline, cartoon, hand-drawn) and rough connectors |
+| `src/ai.rs` | Ask Claude: the outline Claude sees, the reply language, Claude Code and API requests |
 | `src/outline.rs` | Plain text, RTF and Word (.docx) exports, with a small zip writer |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
@@ -384,7 +408,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 94 tests: the format, every layout (no overlapping nodes in any type or node style, folded
+`cargo test` runs 99 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
 (contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,

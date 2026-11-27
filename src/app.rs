@@ -101,6 +101,14 @@ pub struct App {
     disk_mtime: Option<SystemTime>,
     pub conflict: bool,
     pub banner: Option<String>,
+    /// A question to Claude in flight.
+    pub ai_job: Option<crate::ai::Job>,
+    /// A reply that arrived while you were typing; applied when you finish.
+    ai_pending: Option<(crate::ai::Job, String)>,
+    /// Claude's last edits, waiting for Enter (keep) or Esc (undo).
+    pub ai_review: Option<AiReview>,
+    /// What Claude said, shown in a panel until Esc.
+    pub ai_reply: Option<String>,
     pub message: Option<(String, Tone, Instant)>,
     pub search: Option<Search>,
     pub recent: Vec<PathBuf>,
@@ -282,6 +290,12 @@ pub fn list_examples(dir: &Path) -> Vec<(PathBuf, String, LayoutKind)> {
     out
 }
 
+/// Claude's edits under review: the nodes it added or changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiReview {
+    pub nodes: Vec<NodeId>,
+}
+
 /// App-wide settings (settings.json in the config folder): theme and node style.
 pub fn load_settings(dir: Option<&Path>) {
     let Some(dir) = dir else { return };
@@ -299,6 +313,15 @@ pub fn load_settings(dir: Option<&Path>) {
     if let Some(b) = v.get("motion").and_then(|t| t.as_bool()) {
         crate::theme::set_motion(b);
     }
+    if let Some(c) = v.get("claude") {
+        let mut s = crate::ai::Settings::default();
+        if let Some(v) = c.get("via").and_then(|t| t.as_str()).and_then(crate::ai::Via::parse) {
+            s.via = v;
+        }
+        s.model = c.get("model").and_then(|t| t.as_str()).map(String::from);
+        s.claude_path = c.get("path").and_then(|t| t.as_str()).map(String::from);
+        crate::ai::set_settings(s);
+    }
 }
 
 pub fn save_settings(dir: Option<&Path>) {
@@ -309,6 +332,15 @@ pub fn save_settings(dir: Option<&Path>) {
     v["node_style"] = serde_json::Value::String(crate::theme::node_style().slug().to_string());
     v["focus"] = serde_json::Value::Bool(crate::theme::focus_mode());
     v["motion"] = serde_json::Value::Bool(crate::theme::motion());
+    let c = crate::ai::settings();
+    let mut cj = serde_json::json!({ "via": c.via.slug() });
+    if let Some(m) = c.model {
+        cj["model"] = m.into();
+    }
+    if let Some(p) = c.claude_path {
+        cj["path"] = p.into();
+    }
+    v["claude"] = cj;
     let _ = doc::write_atomic(&path, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes());
 }
 
@@ -363,6 +395,10 @@ impl App {
             disk_mtime: None,
             conflict: false,
             banner: None,
+            ai_job: None,
+            ai_pending: None,
+            ai_review: None,
+            ai_reply: None,
             message: None,
             search: None,
             recent: vec![],
@@ -441,6 +477,35 @@ impl App {
         if self.help {
             self.help = false;
             return true;
+        }
+        if self.mode == Mode::Normal {
+            if self.ai_review.is_some() {
+                match key {
+                    "enter" | "y" => {
+                        self.ai_review = None;
+                        self.info("Kept Claude's changes.");
+                        return true;
+                    }
+                    "escape" | "n" => {
+                        self.ai_review = None;
+                        self.apply(Action::Undo);
+                        self.info("Undid Claude's changes (u to redo them).");
+                        return true;
+                    }
+                    // Carrying on keeps them.
+                    _ => self.ai_review = None,
+                }
+            }
+            if key == "escape" {
+                if let Some(job) = self.ai_job.take() {
+                    job.cancel();
+                    self.info("Stopped asking Claude.");
+                    return true;
+                }
+                if self.ai_reply.take().is_some() {
+                    return true;
+                }
+            }
         }
         match self.mode {
             Mode::Insert => self.key_insert(key),
@@ -633,6 +698,10 @@ impl App {
                     }
                     self.edit_is_new = false;
                     return;
+                }
+                if new_text != self.edit_original {
+                    // Rewritten by hand: no longer Claude's.
+                    self.doc.get_mut(id).ai = false;
                 }
                 self.doc.get_mut(id).text = new_text.clone();
             }
@@ -1007,6 +1076,8 @@ impl App {
                 self.outline = !self.outline;
                 self.follow = true;
             }
+            Action::AskClaude(q) => self.ask_claude(&q),
+            Action::ClaudeSetting(arg) => self.claude_setting(&arg),
             Action::SetFocus(on) => {
                 let on = on.unwrap_or(!crate::theme::focus_mode());
                 crate::theme::set_focus_mode(on);
@@ -1441,8 +1512,123 @@ impl App {
         }
     }
 
-    /// Periodic work: autosave, external change detection, message expiry.
+    // ---- Claude ---------------------------------------------------------------
+
+    fn ask_claude(&mut self, question: &str) {
+        if question.trim().is_empty() {
+            self.open_palette(PaletteKind::AskClaude);
+            return;
+        }
+        if self.ai_job.is_some() {
+            self.error("Claude is still answering the last question (Esc stops it).");
+            return;
+        }
+        let sel = self.selected;
+        let s = crate::ai::settings();
+        let msg = crate::ai::user_message(&self.doc, sel, question);
+        match crate::ai::ask(&s, crate::ai::SYSTEM, msg, question) {
+            Ok(job) => {
+                self.ai_reply = None;
+                self.ai_job = Some(job);
+                self.info("Asking Claude… · Esc stops");
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn claude_setting(&mut self, arg: &str) {
+        let mut s = crate::ai::settings();
+        let (word, rest) = match arg.trim().split_once(char::is_whitespace) {
+            Some((w, r)) => (w, r.trim()),
+            None => (arg.trim(), ""),
+        };
+        match word {
+            "" => {}
+            "model" => s.model = (!rest.is_empty() && rest != "default").then(|| rest.to_string()),
+            "path" => s.claude_path = (!rest.is_empty()).then(|| rest.to_string()),
+            w => match crate::ai::Via::parse(w) {
+                Some(v) => s.via = v,
+                None => {
+                    self.error("Use :claude code, :claude api, :claude model NAME, or :claude path PATH.");
+                    return;
+                }
+            },
+        }
+        crate::ai::set_settings(s.clone());
+        save_settings(self.config_dir.as_deref());
+        let via = match s.via {
+            crate::ai::Via::Code => "Claude Code (your Claude plan)",
+            crate::ai::Via::Api => "the Claude API (key from the Keychain)",
+        };
+        let model = s.model.clone().unwrap_or_else(|| "default model".into());
+        self.info(format!("Claude via {via}, {model}"));
+    }
+
+    /// Apply Claude's reply as one undoable change, for review.
+    fn receive_ai(&mut self, text: &str) {
+        self.checkpoint();
+        let r = crate::ai::apply(&mut self.doc, text);
+        if r.edits() == 0 {
+            self.undo.pop();
+        } else {
+            self.touched();
+            // Keep the asked-about node in view; new nodes grow out of it.
+            self.placed = Some(self.selected);
+            self.ai_review = Some(AiReview { nodes: r.touched.clone() });
+        }
+        let mut said = r.say.join("\n");
+        if !r.skipped.is_empty() {
+            if !said.is_empty() {
+                said.push_str("\n\n");
+            }
+            said.push_str(&format!("({} line{} I couldn't apply: {})", r.skipped.len(), if r.skipped.len() == 1 { "" } else { "s" }, r.skipped.join("; ")));
+        }
+        self.ai_reply = (!said.is_empty()).then_some(said);
+        if r.edits() > 0 {
+            let mut parts = vec![];
+            for (n, what) in [(r.added, "added"), (r.changed, "changed"), (r.removed, "removed")] {
+                if n > 0 {
+                    parts.push(format!("{what} {n}"));
+                }
+            }
+            self.info(format!("Claude {} · Enter keeps · Esc undoes", parts.join(", ")));
+        } else if self.ai_reply.is_none() {
+            self.info("Claude had nothing to add.");
+        } else {
+            self.message = None;
+        }
+    }
+
+    /// Periodic work: Claude's reply, autosave, external change detection, message expiry.
     pub fn tick(&mut self, now: Instant) {
+        if let Some(job) = &self.ai_job {
+            match job.poll() {
+                Some(Ok(text)) => {
+                    let job = self.ai_job.take().unwrap();
+                    if self.mode == Mode::Normal {
+                        self.receive_ai(&text);
+                    } else {
+                        self.ai_pending = Some((job, text));
+                    }
+                }
+                Some(Err(e)) => {
+                    self.ai_job = None;
+                    if e != "cancelled" {
+                        self.error(format!("Claude: {e}"));
+                    }
+                }
+                None => {
+                    let secs = now.duration_since(job.started).as_secs();
+                    let q: String = job.question.chars().take(60).collect();
+                    self.info(format!("Asking Claude: \u{201c}{q}\u{201d} … {secs}s · Esc stops"));
+                }
+            }
+        }
+        if self.mode == Mode::Normal {
+            if let Some((_, text)) = self.ai_pending.take() {
+                self.receive_ai(&text);
+            }
+        }
         if let Some((_, _, at)) = &self.message {
             if now.duration_since(*at) > MESSAGE_FOR {
                 self.message = None;
@@ -1527,7 +1713,13 @@ impl App {
         let Some(pal) = self.palette.as_mut() else { return };
         let q = pal.input.text.clone();
         let mut rows = vec![];
+        let asked_about = self.doc.get(pal.origin).text.replace('\n', " ");
         match pal.kind {
+            PaletteKind::AskClaude => {
+                if !q.trim().is_empty() {
+                    rows.push(Row::Ex(Action::AskClaude(q.trim().to_string()), format!("Ask Claude about \u{201c}{asked_about}\u{201d}")));
+                }
+            }
             PaletteKind::Command => {
                 if let Some(a) = keys::parse_ex(&q) {
                     rows.push(Row::Ex(a, format!(":{}", q.trim())));
@@ -2268,6 +2460,44 @@ mod tests {
         k(&mut a, "space a");
         assert_ne!(a.selected, root, "added a child");
         assert_eq!(cam(&mut a), centre(&a, a.selected), "the new node is a new place: centred");
+    }
+
+    #[test]
+    fn claude_edits_are_reviewed_then_kept_or_undone() {
+        let mut a = built();
+        let ids = crate::ai::short_ids(&a.doc);
+        let root = ids[&a.doc.root].clone();
+        let before = a.doc.len();
+        a.receive_ai(&format!("say Two ideas.\nadd {root} Ideas\nadd $ More"));
+        assert_eq!(a.doc.len(), before + 2);
+        assert_eq!(a.ai_reply.as_deref(), Some("Two ideas."));
+        assert_eq!(a.ai_review.as_ref().map(|r| r.nodes.len()), Some(2));
+        k(&mut a, "escape");
+        assert_eq!(a.doc.len(), before, "Esc undoes the whole reply");
+        assert!(a.ai_review.is_none());
+        a.receive_ai(&format!("add {root} Kept"));
+        k(&mut a, "enter");
+        assert_eq!(a.doc.len(), before + 1, "Enter keeps");
+        let kept = a.doc.preorder().into_iter().find(|id| a.doc.get(*id).text == "Kept").unwrap();
+        assert!(a.doc.get(kept).ai, "marked as Claude's");
+        // Renaming it by hand makes it yours.
+        a.select(kept);
+        k(&mut a, "S");
+        typ(&mut a, "Mine");
+        k(&mut a, "escape");
+        assert!(!a.doc.get(kept).ai);
+        // The reply panel closes with Esc.
+        a.ai_reply = Some("hello".into());
+        k(&mut a, "escape");
+        assert!(a.ai_reply.is_none());
+        // Space q opens the question box; a question with no Claude to reach reports an error.
+        k(&mut a, "space q");
+        assert_eq!(a.palette.as_ref().map(|p| p.kind), Some(PaletteKind::AskClaude));
+        k(&mut a, "escape");
+        crate::ai::set_settings(crate::ai::Settings { via: crate::ai::Via::Code, model: None, claude_path: Some("/nonexistent/claude".into()) });
+        a.apply(Action::AskClaude("anything".into()));
+        assert!(matches!(a.message, Some((_, Tone::Error, _))));
+        crate::ai::set_settings(crate::ai::Settings::default());
     }
 
     #[test]

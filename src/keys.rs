@@ -53,6 +53,10 @@ pub enum Action {
     SetTheme(String),
     /// App-wide node style by name (see theme::NodeStyle).
     SetNodeStyle(String),
+    /// Ask Claude about the selected node.
+    AskClaude(String),
+    /// :claude [code|api|model NAME|path PATH]
+    ClaudeSetting(String),
     /// Focus mode on or off (None toggles).
     SetFocus(Option<bool>),
     /// Animation on or off (None toggles).
@@ -81,6 +85,8 @@ pub enum PaletteKind {
     Fields,
     Examples,
     Themes,
+    /// A question for Claude about the selected node.
+    AskClaude,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -292,6 +298,7 @@ pub static LEADER: Menu = Menu {
             name: "Node",
             items: &[
                 Item { key: "a", label: "Add child", target: act!(Action::AddChild) },
+                Item { key: "q", label: "Ask Claude…", target: act!(Action::OpenPalette(PaletteKind::AskClaude)) },
                 Item { key: "s", label: "Add sibling", target: act!(Action::AddSibling { after: true }) },
                 Item { key: "r", label: "Rename", target: act!(Action::EditEnd) },
                 Item { key: "t", label: "Edit note", target: act!(Action::EditNote) },
@@ -575,6 +582,8 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
     Command { name: "theme", detail: "Pick a color theme: light, dark, eye comfort, or follow the system", keys: "Space T", action: || Action::OpenPalette(PaletteKind::Themes) },
+    Command { name: "ask claude", detail: "Ask Claude about the selected node; its edits come back for review", keys: "Space q", action: || Action::OpenPalette(PaletteKind::AskClaude) },
+    Command { name: "claude", detail: "Show how mind reaches Claude (:claude code, :claude api, :claude model NAME)", keys: ":claude", action: || Action::ClaudeSetting(String::new()) },
     Command { name: "focus", detail: "Keep the selected branch lit and fade the rest of the map", keys: "Space h", action: || Action::SetFocus(None) },
     Command { name: "motion", detail: "Turn animation (gliding camera, sliding nodes) on or off", keys: ":motion", action: || Action::SetMotion(None) },
     Command { name: "style classic", detail: "Nodes as each map type draws them", keys: "Space S c", action: || Action::SetNodeStyle("classic".into()) },
@@ -624,6 +633,9 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("theme" | "colorscheme" | "colo", false) => Action::SetTheme(arg.to_string()),
         ("theme" | "colorscheme" | "colo", true) => Action::OpenPalette(PaletteKind::Themes),
         ("style", false) => Action::SetNodeStyle(arg.to_string()),
+        ("ask", false) => Action::AskClaude(arg.to_string()),
+        ("ask", true) => Action::OpenPalette(PaletteKind::AskClaude),
+        ("claude", _) => Action::ClaudeSetting(arg.to_string()),
         ("focus", _) => Action::SetFocus(on_off(arg)?),
         ("motion" | "animation", _) => Action::SetMotion(on_off(arg)?),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),

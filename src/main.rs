@@ -2,6 +2,7 @@
 //!
 //! Usage: `mind [path/to/map.mind ...]`
 
+mod ai;
 mod app;
 mod doc;
 mod export;

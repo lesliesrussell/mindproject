@@ -299,6 +299,29 @@ pub fn selection(p: &Placed, seed: u64) -> Vec<(Shape, f32)> {
     }
 }
 
+/// The highlight on a node Claude just added or changed, before you keep it.
+pub fn review_tint(p: &Placed) -> Shape {
+    Shape { segs: round_rect(p.x - 2.0, p.y - 2.0, p.w + 4.0, p.h + 4.0, 6.0), fill: Some(th().accent()), stroke: None }
+}
+
+/// The small mark on a node Claude wrote: a four-point spark at its top-right corner.
+pub fn ai_mark(p: &Placed, r: f32) -> Shape {
+    let (cx, cy) = (p.x + p.w - r * 0.4, p.y + r * 0.4);
+    let (a, b) = (r * 1.25, r * 0.32);
+    let segs = vec![
+        Seg::Move(cx, cy - a),
+        Seg::Line(cx + b, cy - b),
+        Seg::Line(cx + a, cy),
+        Seg::Line(cx + b, cy + b),
+        Seg::Line(cx, cy + a),
+        Seg::Line(cx - b, cy + b),
+        Seg::Line(cx - a, cy),
+        Seg::Line(cx - b, cy - b),
+        Seg::Close,
+    ];
+    Shape { segs, fill: Some(th().accent()), stroke: None }
+}
+
 /// Pencil shading: loose diagonal strokes across a box, each a little uneven,
 /// kept inside its rounded corners.
 fn hatch(x: f32, y: f32, w: f32, h: f32, color: u32, seed: u64) -> Shape {

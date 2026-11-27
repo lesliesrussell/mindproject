@@ -41,6 +41,8 @@ pub struct Node {
     pub color: Option<u8>,
     /// Named values (status, owner, due…), shown as tree-table columns and on board cards.
     pub fields: BTreeMap<String, String>,
+    /// Written by Claude and not yet edited by hand (shown with a small mark).
+    pub ai: bool,
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
 }
@@ -223,7 +225,7 @@ impl Doc {
         self.next += 1;
         self.nodes.insert(
             id,
-            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, fields: BTreeMap::new(), parent, children: vec![] },
+            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, fields: BTreeMap::new(), ai: false, parent, children: vec![] },
         );
         id
     }
@@ -568,6 +570,7 @@ impl Doc {
             folded: n.folded,
             color: n.color,
             fields: n.fields.clone(),
+            ai: n.ai,
             children: n.children.iter().map(|c| self.to_file_node(*c)).collect(),
         }
     }
@@ -603,6 +606,7 @@ impl Doc {
             n.folded = f.folded && !f.children.is_empty();
             n.color = f.color;
             n.fields = f.fields.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
+            n.ai = f.ai;
         }
         let kids: Vec<NodeId> = f.children.iter().map(|c| self.load_node(c, Some(id))).collect();
         self.get_mut(id).children = kids;
@@ -675,6 +679,8 @@ struct FileNode {
     color: Option<u8>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    ai: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<FileNode>,
 }
