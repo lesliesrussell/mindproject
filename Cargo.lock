@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "mindctl"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "mindproject"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "gpui",

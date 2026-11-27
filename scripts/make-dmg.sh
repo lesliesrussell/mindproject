@@ -128,6 +128,9 @@ fi
 echo
 echo "Open the disk image and drag mind to Applications. To install from here instead:"
 echo "  ditto \"$APP\" /Applications/mind.app"
-echo
-echo "Command line (once, after installing the app):"
-echo "  mkdir -p ~/.local/bin && ln -sf /Applications/mind.app/Contents/MacOS/mindctl ~/.local/bin/mindctl"
+# The command-line hint only matters until mindctl is linked from the installed app.
+if [ "$(readlink "$HOME/.local/bin/mindctl" 2>/dev/null)" != "/Applications/mind.app/Contents/MacOS/mindctl" ]; then
+  echo
+  echo "Command line (once, after installing the app):"
+  echo "  mkdir -p ~/.local/bin && ln -sf /Applications/mind.app/Contents/MacOS/mindctl ~/.local/bin/mindctl"
+fi
