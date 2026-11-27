@@ -1,0 +1,817 @@
+{
+  "format": "mindproject/1",
+  "layout": "graph",
+  "root": {
+    "id": "e508a58f",
+    "text": "mind — README",
+    "children": [
+      {
+        "id": "6fd5c483",
+        "text": "Overview",
+        "note": "Keyboard-first mind map and diagram tool for the desktop, written in Rust on GPUI.",
+        "folded": true,
+        "children": [
+          {
+            "id": "89a808f7",
+            "text": "Vim-style modal editing"
+          },
+          {
+            "id": "04c4b705",
+            "text": "Space leader panel"
+          },
+          {
+            "id": "79385c41",
+            "text": ": command palette"
+          },
+          {
+            "id": "0dcd9b4f",
+            "text": "Fuzzy and full-text search"
+          },
+          {
+            "id": "83f1a74b",
+            "text": "Mouse works too"
+          },
+          {
+            "id": "d34e2c4a",
+            "text": "One tree, many map types"
+          },
+          {
+            "id": "c6f2ccd3",
+            "text": "Links between any two nodes"
+          },
+          {
+            "id": "5a3f5f37",
+            "text": "Named fields on any node"
+          },
+          {
+            "id": "ace3f64f",
+            "text": "One JSON file per map"
+          }
+        ]
+      },
+      {
+        "id": "b36e5433",
+        "text": "Install on macOS",
+        "folded": true,
+        "children": [
+          {
+            "id": "643f12f4",
+            "text": "scripts/make-dmg.sh",
+            "note": "Needs Rust and the Xcode Command Line Tools. No Apple Developer account; nothing is signed.",
+            "folded": true,
+            "children": [
+              {
+                "id": "d82e1bbc",
+                "text": "--universal for Apple Silicon + Intel"
+              },
+              {
+                "id": "7d2e956f",
+                "text": "--adhoc if a copy says \"damaged\""
+              }
+            ]
+          },
+          {
+            "id": "e7e24fd3",
+            "text": "Disk image contents",
+            "note": "dist/mind.app and dist/mind-<version>.dmg",
+            "folded": true,
+            "children": [
+              {
+                "id": "91c1c056",
+                "text": "The app"
+              },
+              {
+                "id": "55554336",
+                "text": "Applications shortcut"
+              },
+              {
+                "id": "4672afd4",
+                "text": "Examples folder"
+              },
+              {
+                "id": "9613f60c",
+                "text": "Read Me"
+              }
+            ]
+          },
+          {
+            "id": "d4f034c5",
+            "text": "Not notarized",
+            "note": "Self-built images open without warnings on the same Mac. Others need \"Open Anyway\" in System Settings › Privacy & Security once, or: xattr -dr com.apple.quarantine /Applications/mind.app"
+          },
+          {
+            "id": "b32c3391",
+            "text": "Finder opens .mind files"
+          },
+          {
+            "id": "3338a1c2",
+            "text": "Examples inside the app",
+            "note": "Space x copies an example to ~/Documents/mind examples/ first, so the originals stay as they were."
+          }
+        ]
+      },
+      {
+        "id": "58aa6d75",
+        "text": "Build and run",
+        "folded": true,
+        "children": [
+          {
+            "id": "29960da3",
+            "text": "just recipes",
+            "note": "brew install just; `just` lists them.",
+            "folded": true,
+            "children": [
+              {
+                "id": "ea43bba6",
+                "text": "just build"
+              },
+              {
+                "id": "b2be8c0b",
+                "text": "just run [maps…]"
+              },
+              {
+                "id": "2cbdcf97",
+                "text": "just test"
+              },
+              {
+                "id": "7f6ea6fa",
+                "text": "just clean"
+              },
+              {
+                "id": "50224728",
+                "text": "just dmg"
+              },
+              {
+                "id": "a6d605fa",
+                "text": "just install",
+                "note": "Builds the app, copies it to /Applications, links mindctl into ~/.local/bin."
+              },
+              {
+                "id": "5e2cccd6",
+                "text": "just install-cli"
+              },
+              {
+                "id": "d8a3c7d0",
+                "text": "just uninstall"
+              }
+            ]
+          },
+          {
+            "id": "2188617e",
+            "text": "cargo run --release",
+            "note": "Rust 1.85+. A path that doesn't exist yet becomes a new map, created on first save."
+          },
+          {
+            "id": "794aa047",
+            "text": "macOS needs only Command Line Tools",
+            "note": "GPUI's Metal shaders compile at runtime (runtime_shaders feature)."
+          },
+          {
+            "id": "b5328b3d",
+            "text": "Linux needs Vulkan + X11/Wayland headers"
+          }
+        ]
+      },
+      {
+        "id": "2081da85",
+        "text": "Map types",
+        "note": "The tree is the same in every type; Space l switches how it is drawn.",
+        "folded": true,
+        "children": [
+          {
+            "id": "68684e0d",
+            "text": "Trees",
+            "folded": true,
+            "children": [
+              {
+                "id": "1a39dbc8",
+                "text": "Mind map",
+                "note": "Branches on both sides of the root, clockwise.",
+                "fields": {
+                  "key": "Space l b"
+                }
+              },
+              {
+                "id": "864e9d8f",
+                "text": "Logic chart",
+                "fields": {
+                  "key": "Space l r"
+                }
+              },
+              {
+                "id": "13d6d6c4",
+                "text": "Org chart",
+                "fields": {
+                  "key": "Space l o"
+                }
+              },
+              {
+                "id": "1541c0c9",
+                "text": "Radial",
+                "fields": {
+                  "key": "Space l R"
+                }
+              },
+              {
+                "id": "2afc5a3f",
+                "text": "Graph",
+                "note": "Force-directed network like Obsidian's graph. Drag a node to pull the network; it springs back.",
+                "fields": {
+                  "key": "Space l g"
+                }
+              }
+            ]
+          },
+          {
+            "id": "6085c73e",
+            "text": "Diagrams",
+            "folded": true,
+            "children": [
+              {
+                "id": "ccc1c692",
+                "text": "Timeline",
+                "fields": {
+                  "key": "Space l t"
+                }
+              },
+              {
+                "id": "a42b8027",
+                "text": "Fishbone",
+                "fields": {
+                  "key": "Space l f"
+                }
+              },
+              {
+                "id": "99dbb82c",
+                "text": "Bracket",
+                "fields": {
+                  "key": "Space l B"
+                }
+              },
+              {
+                "id": "0f3f6777",
+                "text": "Sentence diagram",
+                "note": "Reed–Kellogg. You diagram the sentence; the app draws the lines. Space g sets a word's role.",
+                "fields": {
+                  "key": "Space l S"
+                }
+              }
+            ]
+          },
+          {
+            "id": "23db6670",
+            "text": "Pages",
+            "folded": true,
+            "children": [
+              {
+                "id": "ce173b69",
+                "text": "Board",
+                "fields": {
+                  "key": "Space l k"
+                }
+              },
+              {
+                "id": "48fd7e2e",
+                "text": "Matrix",
+                "fields": {
+                  "key": "Space l x"
+                }
+              },
+              {
+                "id": "fd92d299",
+                "text": "Document",
+                "fields": {
+                  "key": "Space l d"
+                }
+              },
+              {
+                "id": "97b01fe5",
+                "text": "Tree table",
+                "note": "h/l move between cells, i edits, Enter saves and moves down, Tab moves right.",
+                "fields": {
+                  "key": "Space l T"
+                }
+              }
+            ]
+          },
+          {
+            "id": "6d2d4bf0",
+            "text": "Templates",
+            "note": "Space n: mind map, logic chart, org chart, timeline, fishbone, board, SWOT, priority matrix, document, project tracker, bracket, radial, graph, sentence."
+          },
+          {
+            "id": "d6041fbb",
+            "text": "Fields",
+            "note": "Space v lists, edits and adds fields. Field names become tree-table columns."
+          },
+          {
+            "id": "e3bc6168",
+            "text": "Relationships",
+            "note": "Space L links to any node by name; drawn as dashed arrows."
+          }
+        ]
+      },
+      {
+        "id": "e426e801",
+        "text": "Themes",
+        "note": "Space T previews live; Enter keeps, Esc goes back. Saved in settings.json and used for exports.",
+        "children": [
+          {
+            "id": "834fe47f",
+            "text": "Auto follows the system"
+          },
+          {
+            "id": "1056fdf4",
+            "text": "7 light themes"
+          },
+          {
+            "id": "1e0f8974",
+            "text": "11 dark themes"
+          },
+          {
+            "id": "6255cc23",
+            "text": "Eye comfort",
+            "folded": true,
+            "children": [
+              {
+                "id": "d52b1f4d",
+                "text": "Paper"
+              },
+              {
+                "id": "00c91cc0",
+                "text": "Night Shift"
+              },
+              {
+                "id": "24b34b52",
+                "text": "High Contrast"
+              },
+              {
+                "id": "25ec5e87",
+                "text": "High Contrast Dark"
+              }
+            ]
+          },
+          {
+            "id": "9624031f",
+            "text": "WCAG AA contrast, tested"
+          }
+        ]
+      },
+      {
+        "id": "0ac042c7",
+        "text": "Ask Claude",
+        "note": "Space q or :ask. Claude sees the top of the map, the path to the node and its whole branch.",
+        "folded": true,
+        "children": [
+          {
+            "id": "bc0e6b4e",
+            "text": "Reply language",
+            "note": "say, add, sib, edit, mv, rm, link"
+          },
+          {
+            "id": "d39ae35f",
+            "text": "Review",
+            "folded": true,
+            "children": [
+              {
+                "id": "ac20a270",
+                "text": "Enter keeps"
+              },
+              {
+                "id": "01a5f52a",
+                "text": "Esc undoes all"
+              },
+              {
+                "id": "cf933df5",
+                "text": "Carrying on keeps"
+              }
+            ]
+          },
+          {
+            "id": "a6120a93",
+            "text": "Claude's nodes get a spark"
+          },
+          {
+            "id": "f5a84e07",
+            "text": ":claude code",
+            "note": "Default. Claude Code on your Claude plan; empty folder, no tools, never API billing."
+          },
+          {
+            "id": "756458e0",
+            "text": ":claude api",
+            "note": "curl with a key from the macOS Keychain."
+          },
+          {
+            "id": "69f59a40",
+            "text": ":claude model NAME"
+          }
+        ]
+      },
+      {
+        "id": "10d40b97",
+        "text": "Motion and focus",
+        "folded": true,
+        "children": [
+          {
+            "id": "f231fc9f",
+            "text": "Animation",
+            "note": "View glides to the node you move to; nodes slide and grow out of their parent. :motion off turns it off."
+          },
+          {
+            "id": "45a2974a",
+            "text": "Focus",
+            "note": "Selected branch stays lit, the rest fades, the selection glows.",
+            "fields": {
+              "key": "Space h"
+            }
+          },
+          {
+            "id": "e7108938",
+            "text": "Zoom detail",
+            "note": "Zoomed out, labels fade (leaves first) and nodes become dots. Root and selection keep their labels."
+          }
+        ]
+      },
+      {
+        "id": "fa17ab1b",
+        "text": "Node styles",
+        "note": "Space S or :style. App-wide, saved, used for exports.",
+        "folded": true,
+        "children": [
+          {
+            "id": "f02d9fe0",
+            "text": "Classic"
+          },
+          {
+            "id": "5c72b002",
+            "text": "Boxes"
+          },
+          {
+            "id": "c8dd2842",
+            "text": "Pills"
+          },
+          {
+            "id": "4c3f8fe8",
+            "text": "Bubbles"
+          },
+          {
+            "id": "2f43c57b",
+            "text": "Underline"
+          },
+          {
+            "id": "87f1baea",
+            "text": "Text only"
+          },
+          {
+            "id": "b9b687cc",
+            "text": "Cartoon"
+          },
+          {
+            "id": "d83a51d2",
+            "text": "Hand-drawn",
+            "note": "Wobbly double strokes, Patrick Hand font, pencil shading, uneven labels, paper grain."
+          }
+        ]
+      },
+      {
+        "id": "b875b626",
+        "text": "Keys",
+        "note": "? shows every key.",
+        "folded": true,
+        "children": [
+          {
+            "id": "9197e246",
+            "text": "Moving centres the node",
+            "note": "Typing only scrolls as needed; clicks never move the view."
+          },
+          {
+            "id": "1f8c8f8f",
+            "text": "Normal mode",
+            "folded": true,
+            "children": [
+              {
+                "id": "23875f4c",
+                "text": "h j k l move"
+              },
+              {
+                "id": "e501c541",
+                "text": "gg root"
+              },
+              {
+                "id": "2307201e",
+                "text": "Tab / a add child"
+              },
+              {
+                "id": "77d8804d",
+                "text": "Enter / o add sibling"
+              },
+              {
+                "id": "8fe2f979",
+                "text": "i I S rename"
+              },
+              {
+                "id": "13a77905",
+                "text": "dd yy p P cut, copy, paste"
+              },
+              {
+                "id": "e132ddc6",
+                "text": "Alt+hjkl move the node"
+              },
+              {
+                "id": "7fa39b7b",
+                "text": "z… folding"
+              },
+              {
+                "id": "57fb9116",
+                "text": "u / Ctrl+r undo, redo"
+              },
+              {
+                "id": "4cfee513",
+                "text": "+ - zoom on selection"
+              },
+              {
+                "id": "55f768be",
+                "text": "/ find node"
+              },
+              {
+                "id": "902eb638",
+                "text": "Space / search all text"
+              },
+              {
+                "id": "03bef9c5",
+                "text": "n N next, previous"
+              }
+            ]
+          },
+          {
+            "id": "f472e908",
+            "text": "Insert mode",
+            "folded": true,
+            "children": [
+              {
+                "id": "387a7c95",
+                "text": "Enter: done, add sibling"
+              },
+              {
+                "id": "48b33d9a",
+                "text": "Tab: done, add child"
+              },
+              {
+                "id": "47d7a071",
+                "text": "Esc: done"
+              }
+            ]
+          },
+          {
+            "id": "60fc66b5",
+            "text": "Ex commands",
+            "note": ":w :saveas :e :e! :q :q! :wq :qa :new :win"
+          },
+          {
+            "id": "9adaf749",
+            "text": "Space leader",
+            "note": "Node, branch, view, file and help keys."
+          },
+          {
+            "id": "8adca629",
+            "text": "IME and dead keys work"
+          }
+        ]
+      },
+      {
+        "id": "f9ee6f5b",
+        "text": "Mouse",
+        "folded": true,
+        "children": [
+          {
+            "id": "a9db5d9c",
+            "text": "Click selects"
+          },
+          {
+            "id": "b252119f",
+            "text": "Double-click renames"
+          },
+          {
+            "id": "16eb4d39",
+            "text": "Drag node to reparent"
+          },
+          {
+            "id": "6e37258a",
+            "text": "Drag or scroll to pan"
+          },
+          {
+            "id": "ca8f3f4e",
+            "text": "Cmd + scroll zooms"
+          }
+        ]
+      },
+      {
+        "id": "d0646dcb",
+        "text": "Export and print",
+        "note": "Space e, next to the map file.",
+        "folded": true,
+        "children": [
+          {
+            "id": "dec43d46",
+            "text": "Diagram",
+            "folded": true,
+            "children": [
+              {
+                "id": "142f6f56",
+                "text": "PNG at 2×"
+              },
+              {
+                "id": "2262067c",
+                "text": "SVG"
+              },
+              {
+                "id": "3e16401f",
+                "text": "PDF"
+              }
+            ]
+          },
+          {
+            "id": "e62c6d51",
+            "text": "Outline",
+            "folded": true,
+            "children": [
+              {
+                "id": "593d244e",
+                "text": "Markdown"
+              },
+              {
+                "id": "fdb4ee0e",
+                "text": "OPML"
+              },
+              {
+                "id": "3999c2b4",
+                "text": "Plain text"
+              },
+              {
+                "id": "593c5cdf",
+                "text": "RTF"
+              },
+              {
+                "id": "0029d464",
+                "text": "Word (.docx)",
+                "note": "Title, Heading 1, Heading 2, then bullets. Opens in Pages, Word, Google Docs."
+              }
+            ]
+          },
+          {
+            "id": "8ff153d4",
+            "text": "Print",
+            "note": "Writes a PDF and opens it in your viewer.",
+            "fields": {
+              "key": "Space P"
+            }
+          }
+        ]
+      },
+      {
+        "id": "0c28e543",
+        "text": "Files",
+        "note": "A .mind file is pretty-printed JSON; empty fields are omitted so files diff cleanly.",
+        "folded": true,
+        "children": [
+          {
+            "id": "4078d19d",
+            "text": "Atomic saves"
+          },
+          {
+            "id": "4656ab37",
+            "text": "Autosave after 1.2 s"
+          },
+          {
+            "id": "6149a0e4",
+            "text": "Reloads external edits",
+            "note": "With unsaved changes, a bar offers r (reload) or K (keep mine)."
+          },
+          {
+            "id": "9e60f9cb",
+            "text": "Corrupt files never overwritten"
+          },
+          {
+            "id": "bf230f64",
+            "text": "Recovery on quit",
+            "note": "Unsaved untitled maps go to recovered/ in the settings folder."
+          }
+        ]
+      },
+      {
+        "id": "ec6ac3bc",
+        "text": "mindctl",
+        "note": "Reads and edits maps from a terminal, script or AI agent, as a compact outline with short ids.",
+        "folded": true,
+        "children": [
+          {
+            "id": "034cdc18",
+            "text": "Outline, a quarter of JSON"
+          },
+          {
+            "id": "e90d8fee",
+            "text": "Short ids",
+            "note": "Shortest unique prefix; also root, exact text, or $ for the last node added."
+          },
+          {
+            "id": "00922332",
+            "text": "Commands",
+            "note": "show, find, add, sib, paste, edit, mv, rm, link, layout, cols, new, batch"
+          },
+          {
+            "id": "7fee6f5b",
+            "text": "batch saves once or not at all"
+          },
+          {
+            "id": "54ab78ee",
+            "text": "Ships in the app bundle"
+          }
+        ]
+      },
+      {
+        "id": "d75a80aa",
+        "text": "Code",
+        "folded": true,
+        "children": [
+          {
+            "id": "ff1878b4",
+            "text": "src/doc.rs: model and format"
+          },
+          {
+            "id": "0969dafd",
+            "text": "src/layout.rs: layouts"
+          },
+          {
+            "id": "4bde8646",
+            "text": "src/keys.rs: keymap"
+          },
+          {
+            "id": "6c758010",
+            "text": "src/app.rs: state machine"
+          },
+          {
+            "id": "ca21570c",
+            "text": "src/view.rs: GPUI rendering"
+          },
+          {
+            "id": "2fb41212",
+            "text": "src/export.rs: SVG, PNG, PDF"
+          },
+          {
+            "id": "7a0f8861",
+            "text": "src/outline.rs: text, RTF, Word"
+          },
+          {
+            "id": "25cdad5d",
+            "text": "src/shape.rs: drawn styles"
+          },
+          {
+            "id": "27269b4d",
+            "text": "src/motion.rs: animation"
+          },
+          {
+            "id": "26169d45",
+            "text": "src/ai.rs: Ask Claude"
+          },
+          {
+            "id": "cc11709b",
+            "text": "cli/: mindctl"
+          },
+          {
+            "id": "882d712b",
+            "text": "99 tests"
+          }
+        ]
+      },
+      {
+        "id": "fca38a38",
+        "text": "Known limits",
+        "folded": true,
+        "children": [
+          {
+            "id": "c88278e6",
+            "text": "PNG max 16,000 px a side"
+          },
+          {
+            "id": "ec276abd",
+            "text": "Print goes through a PDF"
+          },
+          {
+            "id": "b9aff8ce",
+            "text": "CJK IME untried on macOS"
+          },
+          {
+            "id": "7ba935ad",
+            "text": "Sentence diagrams: no dependent clauses yet"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "0ac042c7",
+      "to": "ec6ac3bc"
+    }
+  ]
+}

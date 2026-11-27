@@ -3,9 +3,10 @@
 A keyboard-first mind map and diagram tool for the desktop, written in Rust on
 [GPUI](https://crates.io/crates/gpui). Modal editing like vim, a Space leader panel that lists
 the next keys, a `:` command palette, fuzzy node search and full-text search. The mouse works
-too. One tree, drawn twelve ways: mind map, logic chart, org chart, timeline, fishbone, bracket,
-radial tree, sentence diagram, board, matrix, outline document and tree table, with relationship links between any
-two nodes and named fields (status, owner, due…) on any node. Each map is one JSON file.
+too. One tree, drawn thirteen ways: mind map, logic chart, org chart, timeline, fishbone, bracket,
+radial tree, graph, sentence diagram, board, matrix, outline document and tree table, with
+relationship links between any two nodes and named fields (status, owner, due…) on any node.
+Each map is one JSON file.
 
 ![Mind map](docs/screenshots/normal.png)
 
@@ -324,12 +325,13 @@ small and diff cleanly:
 ```
 
 - `layout`: `balanced` (mind map), `right-tree`, `org-chart`, `timeline`, `fishbone`, `board`,
-  `matrix`, `document`, `tree-table`, `bracket`, `radial`, `sentence`.
+  `matrix`, `document`, `tree-table`, `bracket`, `radial`, `sentence`, `graph`.
 - `columns`: field names shown as tree-table columns, in order. `fields` on a node holds the values.
 - `color`: index into the branch palette (0 blue, 1 orange, 2 teal, 3 purple, 4 magenta,
   5 olive). Without it a node inherits its branch's color.
 - `id`: stable per node; `links` refer to these ids. Links to ids that no longer exist are dropped on load.
 - `note`: free text, searched by `Space /`.
+- `ai`: `true` on a node Claude wrote (drawn with a small spark); renaming it by hand clears it.
 
 Saving writes a temporary file and renames it over the target, so a crash can't leave half
 a file. Maps with a path autosave 1.2 s after the last change. If the file changes on disk
@@ -393,7 +395,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | File | |
 |---|---|
 | `src/doc.rs` | Tree model, links, editing operations, JSON format, Markdown/OPML |
-| `src/layout.rs` | The eleven layouts, connectors, frames and text blocks, link routing, navigation (pure, unit-tested) |
+| `src/layout.rs` | The thirteen map types' layouts (graph: force-directed), connectors, frames and text blocks, link routing, navigation (pure, unit-tested) |
 | `src/keys.rs` | Keymap tables, sequence and leader resolver, palette commands, ex commands, text editing and IME composition |
 | `src/search.rs` | Fuzzy matcher and full-text search with snippets |
 | `src/app.rs` | App state machine: modes, undo, palette, templates, mouse operations, files, autosave, conflicts, recovery |
@@ -402,6 +404,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `src/shape.rs` | Outlines for the drawn node styles (ellipse, underline, cartoon, hand-drawn) and rough connectors |
 | `src/ai.rs` | Ask Claude: the outline Claude sees, the reply language, Claude Code and API requests |
 | `src/outline.rs` | Plain text, RTF and Word (.docx) exports, with a small zip writer |
+| `src/motion.rs` | Camera glide, sliding nodes, graph springs, focus fading and zoom detail (pure, unit-tested) |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
 | `cli/` | `mindctl`, the command-line reader and editor (uses `src/doc.rs`) |
