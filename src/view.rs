@@ -8,6 +8,7 @@ use crate::export;
 use crate::keys::{self, PaletteKind, Target, TextEdit};
 use crate::layout::{Align, EdgeShape, Flow, FrameKind, Level, Measure, Placed, Side, Style, BADGE_W, NOTE_W, RING};
 use crate::search::NodeHit;
+use crate::shape::{self, Seg, Shape};
 use crate::theme::*;
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, rgba, App as GpuiApp, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
@@ -148,7 +149,7 @@ pub struct GpuiMeasure {
 
 impl GpuiMeasure {
     fn shape(&self, text: &str, level: Level, max_width: f32) -> Option<Vec<gpui::WrappedLine>> {
-        let run = TextRun { len: text.len(), font: font(SANS, level_weight(level)), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: text.len(), font: font(crate::theme::node_style().font(), level_weight(level)), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
         self.ts.shape_text(SharedString::from(text.to_string()), px(level.font_size()), &[run], Some(px(max_width)), None).ok().map(|v| v.into_iter().collect())
     }
 }
@@ -850,7 +851,22 @@ impl MindView {
             shape: EdgeShape,
             color: u32,
             w: f32,
+            /// Hand-drawn strokes, already in screen coordinates.
+            rough: Option<[Vec<Seg>; 2]>,
         }
+        let ns = crate::theme::node_style();
+        let to_screen_seg = move |s: &Seg| match *s {
+            Seg::Move(x, y) => {
+                let p = to_screen(x, y);
+                Seg::Move(p.0, p.1)
+            }
+            Seg::Line(x, y) => {
+                let p = to_screen(x, y);
+                Seg::Line(p.0, p.1)
+            }
+            Seg::Cubic(a, b, c) => Seg::Cubic(to_screen(a.0, a.1), to_screen(b.0, b.1), to_screen(c.0, c.1)),
+            Seg::Close => Seg::Close,
+        };
         let edges: Vec<E> = app
             .layout
             .edges
@@ -858,8 +874,15 @@ impl MindView {
             .map(|e| E {
                 pts: e.pts.iter().map(|(x, y)| to_screen(*x, *y)).collect(),
                 shape: e.shape,
-                color: if matches!(e.shape, EdgeShape::Stroke | EdgeShape::Dashed) { th().ink } else { branch(e.color) },
-                w: (e.width * z).max(1.0),
+                color: if matches!(e.shape, EdgeShape::Stroke | EdgeShape::Dashed) {
+                    th().ink
+                } else if e.shape == EdgeShape::Link && ns == crate::theme::NodeStyle::Sketch {
+                    th().neutral()
+                } else {
+                    branch(e.color)
+                },
+                w: (e.width * ns.edge_scale() * z).max(1.0),
+                rough: (ns == crate::theme::NodeStyle::Sketch).then(|| shape::sketch_edge(e.shape, &e.pts).map(|v| v.iter().map(to_screen_seg).collect())),
             })
             .collect();
 
@@ -874,10 +897,18 @@ impl MindView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll));
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .font_family(ns.font());
 
         // Frames (board columns and cards, matrix cells) sit behind everything.
+        let mut card_shapes: Vec<Shape> = vec![];
         for f in &app.layout.frames {
+            if f.kind == FrameKind::Card {
+                if let Some(sh) = shape::card_shapes(f.x, f.y, f.w, f.h, (f.x.to_bits() as u64) << 32 | f.y.to_bits() as u64) {
+                    card_shapes.extend(sh.into_iter().map(|s| Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s }));
+                    continue;
+                }
+            }
             let (sx, sy) = to_screen(f.x, f.y);
             let mut d = div().absolute().left(px(sx)).top(px(sy)).w(px(f.w * z)).h(px(f.h * z));
             d = match f.kind {
@@ -886,6 +917,9 @@ impl MindView {
                 FrameKind::Rule => d.h(px(1.)).bg(c(th().line)),
             };
             layer = layer.child(d);
+        }
+        if !card_shapes.is_empty() {
+            layer = layer.child(canvas(|_, _, _| {}, move |bounds, _, window, _| paint_shapes(window, bounds, &card_shapes, z)).absolute().left_0().top_0().size_full());
         }
 
         layer = layer.child(
@@ -896,6 +930,31 @@ impl MindView {
                     let oy: f32 = bounds.origin.y.into();
                     let pt = |(x, y): (f32, f32)| point(px(ox + x), px(oy + y));
                     for e in &edges {
+                        if let Some(rough) = &e.rough {
+                            for (i, segs) in rough.iter().enumerate() {
+                                let w = if i == 0 { e.w * 0.8 } else { e.w * 0.5 };
+                                let mut b = PathBuilder::stroke(px(w.max(0.8)));
+                                if matches!(e.shape, EdgeShape::Link | EdgeShape::Dashed) {
+                                    b = b.dash_array(&[px(6. * z.max(0.5)), px(4. * z.max(0.5))]);
+                                }
+                                add_segs(&mut b, segs, ox, oy);
+                                if let Ok(path) = b.build() {
+                                    window.paint_path(path, c(e.color));
+                                }
+                            }
+                            if e.shape == EdgeShape::Link {
+                                let tri = export::arrow_head(e.pts[2], e.pts[3]);
+                                let mut f = PathBuilder::fill();
+                                f.move_to(pt(tri[0]));
+                                f.line_to(pt(tri[1]));
+                                f.line_to(pt(tri[2]));
+                                f.close();
+                                if let Ok(path) = f.build() {
+                                    window.paint_path(path, c(e.color));
+                                }
+                            }
+                            continue;
+                        }
                         let mut b = PathBuilder::stroke(px(e.w));
                         if matches!(e.shape, EdgeShape::Link | EdgeShape::Dashed) {
                             b = b.dash_array(&[px(6. * z.max(0.5)), px(4. * z.max(0.5))]);
@@ -985,6 +1044,18 @@ impl MindView {
             }
         }
 
+        // Node outlines for the drawn styles, under the node text.
+        let node_shapes: Vec<Shape> = app
+            .layout
+            .nodes
+            .iter()
+            .flat_map(|p| shape::node_shapes(p, shape::seed_of(&app.doc.get(p.id).uid), crate::layout::needs_mask(app.doc.layout, p.style)))
+            .map(|s| Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s })
+            .collect();
+        if !node_shapes.is_empty() {
+            layer = layer.child(canvas(|_, _, _| {}, move |bounds, _, window, _| paint_shapes(window, bounds, &node_shapes, z)).absolute().left_0().top_0().size_full());
+        }
+
         let editing = app.editing_title();
         let searching = app.search.is_some();
         let drag = self.drag.filter(|d| d.active);
@@ -997,6 +1068,7 @@ impl MindView {
             }
             let n = app.doc.get(p.id);
             let color = match (p.level, p.color) {
+                _ if p.style == Style::Cartoon => c(th().ink),
                 (Level::Branch, Some(col)) => c(branch(Some(col))),
                 _ => c(th().ink),
             };
@@ -1022,7 +1094,9 @@ impl MindView {
             match p.style {
                 Style::Boxed => node = node.bg(c(th().surface)).border(px(1.5 * z)).border_color(c(th().box_line)),
                 Style::Marker => node = node.bg(c(th().ground)).rounded(px(sh / 2.0)).border_color(c(branch(p.color))),
-                Style::Plain => {}
+                Style::Ellipse => node = node.rounded(px(sh / 2.0)),
+                Style::Cartoon => node = node.rounded(px(10.0 * z)),
+                Style::Plain | Style::Underline | Style::Sketch => {}
             }
             match p.align {
                 Align::Right => node = node.flex_row_reverse().text_right(),
@@ -1060,7 +1134,7 @@ impl MindView {
             };
             let text_el = match &editing_this {
                 Some(ed) => {
-                    let (hit, el) = caret_wrap(text_el, ed, SANS, p.level.font_size() * z, if p.strong { FontWeight::SEMIBOLD } else { level_weight(p.level) }, p.level.line_height() * z, p.align, cx);
+                    let (hit, el) = caret_wrap(text_el, ed, ns.font(), p.level.font_size() * z, if p.strong { FontWeight::SEMIBOLD } else { level_weight(p.level) }, p.level.line_height() * z, p.align, cx);
                     new_hit = Some(hit);
                     el
                 }
@@ -1726,5 +1800,40 @@ pub fn load_fonts(cx: &mut GpuiApp) {
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("mind: could not load bundled fonts: {e}");
+    }
+}
+
+/// Append segments (screen coordinates relative to the canvas) to a path.
+fn add_segs(b: &mut PathBuilder, segs: &[Seg], ox: f32, oy: f32) {
+    let pt = |(x, y): (f32, f32)| point(px(ox + x), px(oy + y));
+    for s in segs {
+        match *s {
+            Seg::Move(x, y) => b.move_to(pt((x, y))),
+            Seg::Line(x, y) => b.line_to(pt((x, y))),
+            Seg::Cubic(c1, c2, to) => b.cubic_bezier_to(pt(to), pt(c1), pt(c2)),
+            Seg::Close => b.close(),
+        }
+    }
+}
+
+/// Fill then stroke each shape (already in screen coordinates), back to front.
+fn paint_shapes(window: &mut Window, bounds: Bounds<gpui::Pixels>, shapes: &[Shape], z: f32) {
+    let ox: f32 = bounds.origin.x.into();
+    let oy: f32 = bounds.origin.y.into();
+    for s in shapes {
+        if let Some(fill) = s.fill {
+            let mut b = PathBuilder::fill();
+            add_segs(&mut b, &s.segs, ox, oy);
+            if let Ok(path) = b.build() {
+                window.paint_path(path, c(fill));
+            }
+        }
+        if let Some((color, w)) = s.stroke {
+            let mut b = PathBuilder::stroke(px((w * z).max(0.8)));
+            add_segs(&mut b, &s.segs, ox, oy);
+            if let Ok(path) = b.build() {
+                window.paint_path(path, c(color));
+            }
+        }
     }
 }

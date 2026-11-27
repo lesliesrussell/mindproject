@@ -79,6 +79,14 @@ pub enum Style {
     Boxed,
     /// Pill outlined in the branch color (timeline events).
     Marker,
+    /// Ellipse outlined in the branch color (Bubbles style).
+    Ellipse,
+    /// Text on a line in the branch color (Underline style).
+    Underline,
+    /// Tinted rounded box, thick outline, hard shadow (Cartoon style).
+    Cartoon,
+    /// Wobbly double-stroked outline (Hand-drawn style).
+    Sketch,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -149,6 +157,15 @@ impl Placed {
     }
     pub fn cx(&self) -> f32 {
         self.x + self.w / 2.0
+    }
+    /// Where a mind-map connector meets the node: its middle, or its line
+    /// when the node is drawn underlined.
+    pub fn anchor_y(&self) -> f32 {
+        if self.style == Style::Underline {
+            self.y + self.h - RING
+        } else {
+            self.cy()
+        }
     }
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
@@ -299,6 +316,12 @@ pub fn color_of(doc: &Doc, id: NodeId) -> Option<u8> {
     None
 }
 
+/// Radial connectors run centre to centre and rely on node frames to hide
+/// their ends; frameless nodes there get a background-colored backing.
+pub fn needs_mask(kind: LayoutKind, style: Style) -> bool {
+    kind == LayoutKind::Radial && matches!(style, Style::Plain | Style::Underline)
+}
+
 /// Size and style of one node box.
 #[derive(Copy, Clone)]
 struct Spec {
@@ -346,8 +369,47 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The app-wide node style applied to a layout's own spec. Node-based
+    /// types restyle every node; timeline and fishbone only their framed
+    /// nodes (events, the head), not their lists; the others keep theirs.
+    fn restyle(&self, spec: Spec) -> Spec {
+        use crate::theme::NodeStyle as N;
+        let ns = crate::theme::node_style();
+        if ns == N::Classic {
+            return spec;
+        }
+        let applies = match self.doc.layout {
+            LayoutKind::Balanced | LayoutKind::RightTree | LayoutKind::OrgChart | LayoutKind::Radial | LayoutKind::Bracket => true,
+            // Events and the fish head sit on a line; they keep a filled frame
+            // so the line never runs through their text.
+            LayoutKind::Timeline | LayoutKind::Fishbone => spec.style != Style::Plain && !matches!(ns, N::Underline | N::TextOnly),
+            _ => false,
+        };
+        if !applies {
+            return spec;
+        }
+        match ns {
+            N::Classic => spec,
+            N::Boxes => spec.styled(Style::Boxed, 10.0, 5.0),
+            N::Pills => spec.styled(Style::Marker, 12.0, 4.0),
+            N::Bubbles => spec.styled(Style::Ellipse, 10.0, 4.0),
+            N::Underline => spec.styled(Style::Underline, 4.0, 3.0),
+            N::TextOnly => spec.styled(Style::Plain, PAD_X, PAD_Y),
+            N::Cartoon => spec.styled(Style::Cartoon, 12.0, 6.0),
+            N::Sketch => spec.styled(Style::Sketch, 11.0, 6.0),
+        }
+    }
+
     /// (w, h, text_w) for a node drawn with `spec`.
     fn size(&self, id: NodeId, spec: Spec) -> (f32, f32, f32) {
+        let (w, h, tw, _, _) = self.size_pad(id, spec);
+        (w, h, tw)
+    }
+
+    /// Size plus the padding the text actually gets (larger than the
+    /// spec's inside an ellipse, which has to grow to clear its text).
+    fn size_pad(&self, id: NodeId, spec: Spec) -> (f32, f32, f32, f32, f32) {
+        let spec = self.restyle(spec);
         let n = self.doc.get(id);
         let shown = if n.text.is_empty() { " " } else { n.text.as_str() };
         let (tw, lines) = self.m.measure(shown, spec.level, spec.max_text);
@@ -360,12 +422,22 @@ impl<'a> Ctx<'a> {
             w += NOTE_W;
         }
         let h = lines.max(1) as f32 * spec.level.line_height() + 2.0 * (spec.pad_y + RING);
-        (w, h, tw)
+        if spec.style == Style::Ellipse {
+            // An ellipse through the corners of the text box is sqrt(2) times
+            // its size; a little less keeps bubbles compact, since text rarely
+            // fills the box corners.
+            let (ew, eh) = ((w * 1.28).ceil(), (h * 1.4).ceil());
+            let content = w - 2.0 * (spec.pad_x + RING);
+            let text_h = h - 2.0 * (spec.pad_y + RING);
+            return (ew, eh, tw, (ew - content) / 2.0 - RING, (eh - text_h) / 2.0 - RING);
+        }
+        (w, h, tw, spec.pad_x, spec.pad_y)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn placed(&self, id: NodeId, x: f32, y: f32, spec: Spec, depth: usize, side: Side, flow: Flow, align: Align) -> Placed {
-        let (w, h, text_w) = self.size(id, spec);
+        let (w, h, text_w, pad_x, pad_y) = self.size_pad(id, spec);
+        let spec = self.restyle(spec);
         Placed {
             id,
             x,
@@ -380,8 +452,8 @@ impl<'a> Ctx<'a> {
             level: spec.level,
             style: spec.style,
             align,
-            pad_x: spec.pad_x,
-            pad_y: spec.pad_y,
+            pad_x,
+            pad_y,
             badge_before: align == Align::Right,
             strong: false,
         }
@@ -521,12 +593,13 @@ impl<'a> Ctx<'a> {
         }
         let mut cy = top + (total - ch) / 2.0;
         let child_anchor = if side == Side::Left { x - h_gap(depth) } else { x + w + h_gap(depth) };
-        let from = if side == Side::Left { (x, y + h / 2.0) } else { (x + w, y + h / 2.0) };
+        let ay = out.get(id).map(|p| p.anchor_y()).unwrap_or(y + h / 2.0);
+        let from = if side == Side::Left { (x, ay) } else { (x + w, ay) };
         for c in kids {
             let st = self.mm_subtree_h(*c, depth + 1);
             self.mm_place(*c, depth + 1, child_anchor, cy, side, out);
             let p = out.get(*c).unwrap().clone();
-            let to = if side == Side::Left { (p.x + p.w, p.cy()) } else { (p.x, p.cy()) };
+            let to = if side == Side::Left { (p.x + p.w, p.anchor_y()) } else { (p.x, p.anchor_y()) };
             out.edges.push(Edge { pts: vec![from, to], shape: EdgeShape::HCurve, color: p.color, width: 1.5 });
             cy += st + v_gap(depth + 1);
         }
@@ -560,6 +633,7 @@ fn mind_map(cx: &mut Ctx) -> Layout {
     let rx = -rw / 2.0;
     let ry = -rh / 2.0;
     out.push(cx.placed(root, rx, ry, spec, 0, Side::Root, Flow::Right, Align::Center));
+    let root_y = out.get(root).map(|p| p.anchor_y()).unwrap_or(0.0);
 
     let kids: Vec<NodeId> = cx.kids(root).to_vec();
     let heights: Vec<f32> = kids.iter().map(|k| cx.mm_subtree_h(*k, 1)).collect();
@@ -575,14 +649,14 @@ fn mind_map(cx: &mut Ctx) -> Layout {
         let total: f32 = list.iter().map(|c| cx.mm_subtree_h(*c, 1)).sum::<f32>() + v_gap(1) * list.len().saturating_sub(1) as f32;
         let mut top = -total / 2.0;
         let (anchor, from) = match side {
-            Side::Right => (rx + rw + h_gap(0), (rx + rw, 0.0)),
-            _ => (rx - h_gap(0), (rx, 0.0)),
+            Side::Right => (rx + rw + h_gap(0), (rx + rw, root_y)),
+            _ => (rx - h_gap(0), (rx, root_y)),
         };
         for c in list {
             let st = cx.mm_subtree_h(c, 1);
             cx.mm_place(c, 1, anchor, top, side, &mut out);
             let p = out.get(c).unwrap().clone();
-            let to = if side == Side::Left { (p.x + p.w, p.cy()) } else { (p.x, p.cy()) };
+            let to = if side == Side::Left { (p.x + p.w, p.anchor_y()) } else { (p.x, p.anchor_y()) };
             out.edges.push(Edge { pts: vec![from, to], shape: EdgeShape::HCurve, color: p.color, width: 3.0 });
             top += st + v_gap(1);
         }
@@ -1672,6 +1746,29 @@ pub mod tests {
             assert_eq!(l.nodes.len(), d.visible().len(), "{kind:?} folded");
             assert_no_overlap(&l, kind.name());
         }
+    }
+
+    #[test]
+    fn every_node_style_lays_out_without_overlap() {
+        use crate::theme::{set_node_style, NodeStyle, TEST_LOCK};
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for ns in NodeStyle::ALL {
+            set_node_style(ns);
+            for kind in LayoutKind::ALL {
+                let mut d = sample();
+                d.layout = kind;
+                let k = d.get(d.root).children.clone();
+                d.get_mut(k[0]).note = "n".into();
+                d.get_mut(k[1]).folded = true;
+                let l = layout(&d, &Stub);
+                assert_eq!(l.nodes.len(), d.visible().len(), "{ns:?} {kind:?}");
+                assert_no_overlap(&l, &format!("{} / {}", ns.name(), kind.name()));
+                for p in &l.nodes {
+                    assert!(p.text_w <= p.w - 2.0 * (p.pad_x + RING) + 0.5, "{ns:?} {kind:?}: text fits its node");
+                }
+            }
+        }
+        set_node_style(NodeStyle::Classic);
     }
 
     #[test]

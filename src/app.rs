@@ -277,13 +277,16 @@ pub fn list_examples(dir: &Path) -> Vec<(PathBuf, String, LayoutKind)> {
     out
 }
 
-/// App-wide settings (settings.json in the config folder). Today: the theme.
+/// App-wide settings (settings.json in the config folder): theme and node style.
 pub fn load_settings(dir: Option<&Path>) {
     let Some(dir) = dir else { return };
     let Ok(s) = std::fs::read_to_string(dir.join("settings.json")) else { return };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else { return };
     if let Some(t) = v.get("theme").and_then(|t| t.as_str()).and_then(crate::theme::parse_choice) {
         crate::theme::set_choice(t);
+    }
+    if let Some(n) = v.get("node_style").and_then(|t| t.as_str()).and_then(crate::theme::NodeStyle::parse) {
+        crate::theme::set_node_style(n);
     }
 }
 
@@ -292,6 +295,7 @@ pub fn save_settings(dir: Option<&Path>) {
     let path = dir.join("settings.json");
     let mut v = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
     v["theme"] = serde_json::Value::String(crate::theme::choice_slug().to_string());
+    v["node_style"] = serde_json::Value::String(crate::theme::node_style().slug().to_string());
     let _ = doc::write_atomic(&path, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes());
 }
 
@@ -929,6 +933,13 @@ impl App {
                 self.outline = !self.outline;
                 self.follow = true;
             }
+            Action::SetNodeStyle(name) => match crate::theme::NodeStyle::parse(&name) {
+                Some(s) => self.set_node_style(s),
+                None => {
+                    let all: Vec<&str> = crate::theme::NodeStyle::ALL.iter().map(|s| s.slug()).collect();
+                    self.error(format!("No node style called \"{}\". Styles: {}.", name.trim(), all.join(", ")));
+                }
+            },
             Action::SetTheme(name) => match crate::theme::parse_choice(&name) {
                 Some(i) => self.set_theme(i),
                 None => self.error(format!("No theme called \"{}\". :theme lists them.", name.trim())),
@@ -1328,12 +1339,15 @@ impl App {
             self.error("Save the map first (:w path) so the export has a folder to go in.");
             return;
         };
-        let (ext, body) = match f {
-            ExportFormat::Opml => ("opml", doc::to_opml(&self.doc)),
-            _ => ("md", doc::to_markdown(&self.doc)),
+        let body: Vec<u8> = match f {
+            ExportFormat::Opml => doc::to_opml(&self.doc).into_bytes(),
+            ExportFormat::Text => crate::outline::to_text(&self.doc).into_bytes(),
+            ExportFormat::Rtf => crate::outline::to_rtf(&self.doc).into_bytes(),
+            ExportFormat::Docx => crate::outline::to_docx(&self.doc),
+            _ => doc::to_markdown(&self.doc).into_bytes(),
         };
-        let out = p.with_extension(ext);
-        match doc::write_atomic(&out, body.as_bytes()) {
+        let out = p.with_extension(f.ext());
+        match doc::write_atomic(&out, &body) {
             Ok(()) => self.info(format!("Exported to {}", display_path(&out))),
             Err(e) => self.error(format!("Export failed: {e:#}")),
         }
@@ -1774,6 +1788,18 @@ impl App {
             (Some(f), Some((_, ed))) => Some((f, ed)),
             _ => None,
         }
+    }
+
+    /// Use node style `s` in every window, and remember it.
+    pub fn set_node_style(&mut self, s: crate::theme::NodeStyle) {
+        crate::theme::set_node_style(s);
+        self.theme_changed = true;
+        save_settings(self.config_dir.as_deref());
+        let note = match self.doc.layout {
+            LayoutKind::Board | LayoutKind::Matrix | LayoutKind::Document | LayoutKind::TreeTable | LayoutKind::Sentence => " (this map type keeps its own layout; the style shows on node maps)",
+            _ => "",
+        };
+        self.info(format!("Node style: {}{note}", s.name()));
     }
 
     /// Use theme `i` (or theme::AUTO) in every window, and remember it.
@@ -2332,6 +2358,32 @@ mod tests {
         assert_eq!(a.doc.get(a.doc.root).text, "Mine");
         assert_eq!(Doc::load(&src.join("board.mind")).unwrap().get(NodeId(0)).text, "Example board");
         std::fs::remove_dir_all(src).ok();
+    }
+
+    #[test]
+    fn node_style_by_keys_and_command_persists() {
+        use crate::theme::{self, NodeStyle};
+        let dir = tmpdir();
+        theme::set_node_style(NodeStyle::Classic);
+        let mut a = App::new(Some(dir.clone()));
+        k(&mut a, "escape space S h");
+        assert_eq!(theme::node_style(), NodeStyle::Sketch);
+        assert!(a.theme_changed, "every window redraws");
+        k(&mut a, ":");
+        typ(&mut a, "style bubbles");
+        k(&mut a, "enter");
+        assert_eq!(theme::node_style(), NodeStyle::Bubbles);
+        let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(saved.contains("\"node_style\": \"bubbles\""), "{saved}");
+        theme::set_node_style(NodeStyle::Classic);
+        load_settings(Some(&dir));
+        assert_eq!(theme::node_style(), NodeStyle::Bubbles);
+        k(&mut a, ":");
+        typ(&mut a, "style nope");
+        k(&mut a, "enter");
+        assert!(matches!(a.message, Some((_, Tone::Error, _))));
+        theme::set_node_style(NodeStyle::Classic);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

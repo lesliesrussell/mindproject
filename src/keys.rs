@@ -51,6 +51,8 @@ pub enum Action {
     SetRole(String),
     /// "auto" or a theme name/slug.
     SetTheme(String),
+    /// App-wide node style by name (see theme::NodeStyle).
+    SetNodeStyle(String),
     /// Add a field name to the document's columns and edit it on the selection.
     AddField(String),
     /// Remove a column (values stay on the nodes).
@@ -81,6 +83,9 @@ pub enum PaletteKind {
 pub enum ExportFormat {
     Markdown,
     Opml,
+    Text,
+    Rtf,
+    Docx,
     Svg,
     Png,
     Pdf,
@@ -91,6 +96,9 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "md",
             ExportFormat::Opml => "opml",
+            ExportFormat::Text => "txt",
+            ExportFormat::Rtf => "rtf",
+            ExportFormat::Docx => "docx",
             ExportFormat::Svg => "svg",
             ExportFormat::Png => "png",
             ExportFormat::Pdf => "pdf",
@@ -153,6 +161,24 @@ macro_rules! act {
 
 use crate::doc::LayoutKind;
 
+pub static STYLE_MENU: Menu = Menu {
+    id: "S",
+    title: "Node style",
+    groups: &[Group {
+        name: "Every map, every window",
+        items: &[
+            Item { key: "c", label: "Classic", target: act!(Action::SetNodeStyle("classic".into())) },
+            Item { key: "b", label: "Boxes", target: act!(Action::SetNodeStyle("boxes".into())) },
+            Item { key: "p", label: "Pills", target: act!(Action::SetNodeStyle("pills".into())) },
+            Item { key: "e", label: "Bubbles", target: act!(Action::SetNodeStyle("bubbles".into())) },
+            Item { key: "u", label: "Underline", target: act!(Action::SetNodeStyle("underline".into())) },
+            Item { key: "t", label: "Text only", target: act!(Action::SetNodeStyle("text".into())) },
+            Item { key: "k", label: "Cartoon", target: act!(Action::SetNodeStyle("cartoon".into())) },
+            Item { key: "h", label: "Hand-drawn", target: act!(Action::SetNodeStyle("sketch".into())) },
+        ],
+    }],
+};
+
 pub static COLOR_MENU: Menu = Menu {
     id: "c",
     title: "Color",
@@ -181,6 +207,9 @@ pub static EXPORT_MENU: Menu = Menu {
             Item { key: "d", label: "PDF", target: act!(Action::Export(ExportFormat::Pdf)) },
             Item { key: "m", label: "Markdown outline", target: act!(Action::Export(ExportFormat::Markdown)) },
             Item { key: "o", label: "OPML", target: act!(Action::Export(ExportFormat::Opml)) },
+            Item { key: "t", label: "Plain text", target: act!(Action::Export(ExportFormat::Text)) },
+            Item { key: "r", label: "RTF (Pages, TextEdit)", target: act!(Action::Export(ExportFormat::Rtf)) },
+            Item { key: "w", label: "Word document", target: act!(Action::Export(ExportFormat::Docx)) },
         ],
     }],
 };
@@ -284,6 +313,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "l", label: "Map type…", target: Target::Sub(&LAYOUT_MENU) },
                 Item { key: "/", label: "Search all text", target: act!(Action::OpenPalette(PaletteKind::FullText)) },
                 Item { key: "T", label: "Theme…", target: act!(Action::OpenPalette(PaletteKind::Themes)) },
+                Item { key: "S", label: "Node style…", target: Target::Sub(&STYLE_MENU) },
             ],
         },
         Group {
@@ -488,6 +518,9 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "print", detail: "Open the diagram as a PDF in your viewer to print", keys: "Space P", action: || Action::Print },
     Command { name: "export markdown", detail: "Write the map as an indented Markdown outline", keys: "Space e m", action: || Action::Export(ExportFormat::Markdown) },
     Command { name: "export opml", detail: "Write the map as OPML for other outliners", keys: "Space e o", action: || Action::Export(ExportFormat::Opml) },
+    Command { name: "export text", detail: "Write the map as an indented plain-text outline", keys: "Space e t", action: || Action::Export(ExportFormat::Text) },
+    Command { name: "export rtf", detail: "Write headings and bullets as RTF (Pages, TextEdit, Word)", keys: "Space e r", action: || Action::Export(ExportFormat::Rtf) },
+    Command { name: "export docx", detail: "Write headings and bullets as a Word document (also opens in Pages)", keys: "Space e w", action: || Action::Export(ExportFormat::Docx) },
     Command { name: "find", detail: "Jump to a node by name", keys: "/", action: || Action::OpenPalette(PaletteKind::FindNode) },
     Command { name: "search", detail: "Search titles and notes", keys: "Space /", action: || Action::OpenPalette(PaletteKind::FullText) },
     Command { name: "add-child", detail: "Add a child to the selected node", keys: "Tab", action: || Action::AddChild },
@@ -527,6 +560,14 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
     Command { name: "theme", detail: "Pick a color theme: light, dark, eye comfort, or follow the system", keys: "Space T", action: || Action::OpenPalette(PaletteKind::Themes) },
+    Command { name: "style classic", detail: "Nodes as each map type draws them", keys: "Space S c", action: || Action::SetNodeStyle("classic".into()) },
+    Command { name: "style boxes", detail: "Every node in a box", keys: "Space S b", action: || Action::SetNodeStyle("boxes".into()) },
+    Command { name: "style pills", detail: "Every node in a capsule outlined in its branch color", keys: "Space S p", action: || Action::SetNodeStyle("pills".into()) },
+    Command { name: "style bubbles", detail: "Every node in an ellipse", keys: "Space S e", action: || Action::SetNodeStyle("bubbles".into()) },
+    Command { name: "style underline", detail: "Text sitting on a line in its branch color", keys: "Space S u", action: || Action::SetNodeStyle("underline".into()) },
+    Command { name: "style text", detail: "Text only, no frames", keys: "Space S t", action: || Action::SetNodeStyle("text".into()) },
+    Command { name: "style cartoon", detail: "Tinted boxes, thick outlines, hard shadows", keys: "Space S k", action: || Action::SetNodeStyle("cartoon".into()) },
+    Command { name: "style hand-drawn", detail: "Sketchy outlines and lines, handwriting font", keys: "Space S h", action: || Action::SetNodeStyle("sketch".into()) },
     Command { name: "zoom fit", detail: "Fit the whole map in the window", keys: "=", action: || Action::ZoomFit },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
     Command { name: "keys", detail: "Show every key binding", keys: "?", action: || Action::Help },
@@ -553,6 +594,7 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("column" | "col" | "field", false) => Action::AddField(arg.to_string()),
         ("theme" | "colorscheme" | "colo", false) => Action::SetTheme(arg.to_string()),
         ("theme" | "colorscheme" | "colo", true) => Action::OpenPalette(PaletteKind::Themes),
+        ("style", false) => Action::SetNodeStyle(arg.to_string()),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),
         ("role", _) => Action::SetRole(arg.to_string()),
         ("new" | "enew", true) => Action::NewMap { force: false },

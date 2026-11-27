@@ -4,6 +4,7 @@
 
 use crate::doc::Doc;
 use crate::layout::{EdgeShape, FrameKind, Layout, Level, Measure, Style, Align, BADGE_W, NOTE_W, RING};
+use crate::shape;
 use crate::theme::*;
 use anyhow::{anyhow, Result};
 use std::fmt::Write as _;
@@ -37,12 +38,29 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" font-family="{SANS}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" font-family="{}">"#,
+        node_style().font()
     );
+    let path = |out: &mut String, s: &shape::Shape| {
+        let fill = s.fill.map(hex).unwrap_or_else(|| "none".into());
+        let stroke = match s.stroke {
+            Some((c, w)) => format!(r#" stroke="{}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round""#, hex(c)),
+            None => String::new(),
+        };
+        let _ = write!(out, r#"<path d="{}" fill="{fill}"{stroke}/>"#, shape::svg_d(&s.segs, ox, oy));
+    };
     let _ = write!(out, r#"<title>{}</title>"#, esc(&doc.get(doc.root).text));
     let _ = write!(out, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(th().ground));
 
     for f in &lay.frames {
+        if f.kind == FrameKind::Card {
+            if let Some(shapes) = shape::card_shapes(f.x, f.y, f.w, f.h, (f.x.to_bits() as u64) << 32 | f.y.to_bits() as u64) {
+                for s in &shapes {
+                    path(&mut out, s);
+                }
+                continue;
+            }
+        }
         let (fill, stroke, r) = match f.kind {
             FrameKind::Column => (hex(th().column_bg), "none".to_string(), 6.0),
             FrameKind::Card => (hex(th().surface), hex(th().box_line), 4.0),
@@ -58,8 +76,31 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         );
     }
 
+    let ns = node_style();
     for e in &lay.edges {
         let color = hex(branch(e.color));
+        let ew = e.width * ns.edge_scale();
+        if ns == NodeStyle::Sketch {
+            let c = if matches!(e.shape, EdgeShape::Stroke | EdgeShape::Dashed) {
+                th().ink
+            } else if e.shape == EdgeShape::Link {
+                th().neutral()
+            } else {
+                branch(e.color)
+            };
+            let dash = if matches!(e.shape, EdgeShape::Link | EdgeShape::Dashed) { r#" stroke-dasharray="6 4""# } else { "" };
+            for (i, segs) in shape::sketch_edge(e.shape, &e.pts).iter().enumerate() {
+                let w = if i == 0 { ew * 0.8 } else { ew * 0.5 };
+                let _ = write!(out, r#"<path d="{}" fill="none" stroke="{}" stroke-width="{w:.2}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"#, shape::svg_d(segs, ox, oy), hex(c));
+            }
+            if e.shape == EdgeShape::Link {
+                let tri = arrow_head(e.pts[2], e.pts[3]);
+                let pts: Vec<String> = tri.iter().map(|(x, y)| p(*x, *y).replace(' ', ",")).collect();
+                let _ = write!(out, r#"<polygon points="{}" fill="{}"/>"#, pts.join(" "), hex(th().neutral()));
+            }
+            continue;
+        }
+        let e = &crate::layout::Edge { width: ew, ..e.clone() };
         match e.shape {
             EdgeShape::HCurve => {
                 let ((xa, ya), (xb, yb)) = (e.pts[0], e.pts[1]);
@@ -129,6 +170,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         let (nx, ny) = (n.x + ox, n.y + oy);
         let text_color = match (n.level, n.color) {
             (Level::Heading, _) => hex(th().ink),
+            _ if n.style == Style::Cartoon => hex(th().ink),
             (Level::Branch, Some(_)) => hex(branch(n.color)),
             _ => hex(th().ink),
         };
@@ -149,7 +191,11 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
                     hex(branch(n.color))
                 );
             }
-            Style::Plain => {}
+            Style::Plain | Style::Ellipse | Style::Underline | Style::Cartoon | Style::Sketch => {
+                for s in shape::node_shapes(n, shape::seed_of(&node.uid), crate::layout::needs_mask(doc.layout, n.style)) {
+                    path(&mut out, &s);
+                }
+            }
         }
         let folded = node.folded && !node.children.is_empty();
         let extras = if folded { BADGE_W } else { 0.0 } + if node.note.is_empty() { 0.0 } else { NOTE_W };
@@ -235,6 +281,7 @@ pub fn pdf(svg: &str) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::doc::LayoutKind;
+    use crate::doc::Doc;
     use crate::layout::{layout, tests::sample, tests::Stub};
 
     #[test]
@@ -263,5 +310,70 @@ mod tests {
         let a = arrow_head((0.0, 0.0), (10.0, 0.0));
         assert_eq!(a[0], (10.0, 0.0));
         assert!(a[1].0 < 10.0 && a[2].0 < 10.0);
+    }
+
+    /// Text measured from the bundled fonts' glyph advances, so sample
+    /// renders size their nodes like the window does.
+    struct FontMeasure;
+    impl Measure for FontMeasure {
+        fn measure(&self, text: &str, level: Level, max: f32) -> (f32, usize) {
+            let data = if node_style() == NodeStyle::Sketch {
+                FONTS[7]
+            } else {
+                match weight(level) {
+                    700 => FONTS[3],
+                    600 => FONTS[2],
+                    _ => FONTS[0],
+                }
+            };
+            let face = ttf_parser::Face::parse(data, 0).unwrap();
+            let scale = level.font_size() / face.units_per_em() as f32;
+            let width = |s: &str| s.chars().map(|ch| face.glyph_index(ch).and_then(|g| face.glyph_hor_advance(g)).unwrap_or(500) as f32 * scale).sum::<f32>();
+            let space = width(" ");
+            let (mut lines, mut cur, mut widest) = (1usize, 0.0f32, 0.0f32);
+            for word in text.split(' ') {
+                let w = width(word);
+                if cur > 0.0 && cur + space + w > max {
+                    widest = widest.max(cur);
+                    lines += 1;
+                    cur = w;
+                } else {
+                    cur += if cur > 0.0 { space + w } else { w };
+                }
+            }
+            ((widest.max(cur) + 2.0).min(max), lines)
+        }
+    }
+
+    /// Renders every node style on a few map types to PNGs for a visual check:
+    /// `MIND_SAMPLES=/tmp/s cargo test samples -- --ignored`
+    #[test]
+    #[ignore]
+    fn render_style_samples() {
+        let Some(dir) = std::env::var_os("MIND_SAMPLES") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for file in ["v0.1-scope", "org-chart", "features-radial", "v0.2-board", "roadmap-timeline"] {
+            let mut d = Doc::load(std::path::Path::new(&format!("examples/{file}.mind"))).unwrap();
+            if file == "v0.1-scope" {
+                // Show a note mark and a fold badge too.
+                let k = d.get(d.root).children.clone();
+                d.get_mut(k[0]).note = "note".into();
+            }
+            for ns in NodeStyle::ALL {
+                set_node_style(ns);
+                let l = layout(&d, &FontMeasure);
+                let s = svg(&d, &l, &FontMeasure);
+                std::fs::write(dir.join(format!("{file}-{}.png", ns.slug())), png(&s).unwrap()).unwrap();
+            }
+        }
+        set_node_style(NodeStyle::Classic);
+        let mut d = Doc::load(std::path::Path::new("examples/v0.3-tracker.mind")).unwrap();
+        let k = d.get(d.root).children.clone();
+        d.get_mut(k[0]).note = "A note under a heading.\nSecond line.".into();
+        std::fs::write(dir.join("outline.txt"), crate::outline::to_text(&d)).unwrap();
+        std::fs::write(dir.join("outline.rtf"), crate::outline::to_rtf(&d)).unwrap();
+        std::fs::write(dir.join("outline.docx"), crate::outline::to_docx(&d)).unwrap();
     }
 }

@@ -150,6 +150,28 @@ Paper and Night Shift cut glare and blue light for long sessions and late hours.
 comfort; the evidence that screen blue light itself harms eyes is weak, so they make no medical
 claim.
 
+## Node styles
+
+`Space S` (or `:style NAME`) changes how nodes are drawn, in every window. Like the theme, the
+choice is saved in `settings.json` and used for PNG, SVG and PDF exports.
+
+| Key | Style | Look |
+|---|---|---|
+| `c` | Classic (default) | Each map type's own look: plain text on mind maps, boxes on org charts and radial trees |
+| `b` | Boxes | Every node in a box |
+| `p` | Pills | Capsules outlined in the branch color |
+| `e` | Bubbles | Ellipses outlined in the branch color |
+| `u` | Underline | Text sitting on a line in its branch color; mind-map branches run along the lines |
+| `t` | Text only | No frames at all |
+| `k` | Cartoon | Boxes tinted with the branch color, thick outlines, hard shadows, heavier connectors |
+| `h` | Hand-drawn | Wobbly double-stroked outlines and connectors, in a handwriting font (Patrick Hand) |
+
+The style restyles every node on mind maps, logic charts, org charts, radial trees and
+brackets, and the events and fish head of timelines and fishbones (their lists stay as they
+are). Board, matrix, document, tree table and sentence diagrams keep their layouts; Cartoon and
+Hand-drawn still redraw board cards and matrix cells, and Hand-drawn uses its font everywhere.
+The wobble of a hand-drawn node comes from its id, so it stays the same every time it is drawn.
+
 ## Keys
 
 Press `?` in the app for the full list. The essentials:
@@ -188,7 +210,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
-`o` outline view · `l` map type… · `/` search all text · `T` theme… · `w` save · `e` export… · `n` new map… ·
+`o` outline view · `l` map type… · `/` search all text · `T` theme… · `S` node style… · `w` save · `e` export… · `n` new map… ·
 `N` new window · `p` open recent… · `x` open example… · `P` print… · `?` all keys.
 
 ## Mouse
@@ -217,6 +239,14 @@ Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · 
 | `d` | PDF, one page sized to the diagram, fonts embedded |
 | `m` | Markdown outline (notes as indented text) |
 | `o` | OPML, for other outliners |
+| `t` | Plain text: the outline indented two spaces per level, notes as `> ` lines |
+| `r` | RTF: title, headings, bullets and notes; opens in Pages, TextEdit and Word |
+| `w` | Word (.docx): Title, Heading 1, Heading 2, then bullets; opens in Pages, Word, Google Docs |
+
+The text, RTF and Word exports read the tree like the Document map type: the root is the title,
+top-level nodes are headings, their children sub-headings, deeper nodes bullets. Notes become
+paragraphs and fields a short "(name: value)" tail. For Pages, use RTF or Word: Apple's own
+`.pages` format is undocumented, and Pages opens both directly.
 
 `Space P` (or `Cmd/Ctrl+P`) writes the diagram to a PDF in the temp folder and opens it in your
 PDF viewer; print from there. PNG, SVG and PDF are drawn from the same layout and fonts as the
@@ -319,18 +349,23 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `src/search.rs` | Fuzzy matcher and full-text search with snippets |
 | `src/app.rs` | App state machine: modes, undo, palette, templates, mouse operations, files, autosave, conflicts, recovery |
 | `src/export.rs` | SVG from the layout; PNG and PDF from the SVG |
-| `src/theme.rs` | The 22 themes, current theme, bundled fonts; shared by the window and the exporters |
+| `src/theme.rs` | The 22 themes, current theme, node style, bundled fonts; shared by the window and the exporters |
+| `src/shape.rs` | Outlines for the drawn node styles (ellipse, underline, cartoon, hand-drawn) and rough connectors |
+| `src/outline.rs` | Plain text, RTF and Word (.docx) exports, with a small zip writer |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
 | `cli/` | `mindctl`, the command-line reader and editor (uses `src/doc.rs`) |
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 75 tests: the format, every layout (no overlapping nodes in any type, folded
+`cargo test` runs 86 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
 (contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,
 corrupt files, recovery on quit).
+
+`MIND_SAMPLES=/tmp/s cargo test samples -- --ignored` renders five example maps in every node style
+to PNG, plus the text, RTF and Word exports, for checking by eye.
 
 `MIND_DEBUG_KEYS=1` prints each keystroke GPUI delivers, for debugging the keymap.
 
@@ -346,5 +381,5 @@ corrupt files, recovery on quit).
 - Sentence diagrams don't draw dependent clauses (the raised lines on dashed stilts) yet, and
   words beside a slant are written level rather than along it.
 
-Fonts: Instrument Sans and IBM Plex Mono, bundled under the SIL Open Font License
+Fonts: Instrument Sans, IBM Plex Mono and Patrick Hand, bundled under the SIL Open Font License
 (`assets/fonts/OFL-*.txt`).

@@ -162,6 +162,108 @@ pub fn branch(c: Option<u8>) -> u32 {
     }
 }
 
+// ---- node style ---------------------------------------------------------------
+
+/// How nodes are drawn, app-wide (like the theme). `Classic` keeps each map
+/// type's own look; the others restyle the nodes of the node-based types.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NodeStyle {
+    Classic,
+    Boxes,
+    Pills,
+    Bubbles,
+    Underline,
+    TextOnly,
+    Cartoon,
+    Sketch,
+}
+
+impl NodeStyle {
+    pub const ALL: [NodeStyle; 8] =
+        [NodeStyle::Classic, NodeStyle::Boxes, NodeStyle::Pills, NodeStyle::Bubbles, NodeStyle::Underline, NodeStyle::TextOnly, NodeStyle::Cartoon, NodeStyle::Sketch];
+    pub fn slug(self) -> &'static str {
+        match self {
+            NodeStyle::Classic => "classic",
+            NodeStyle::Boxes => "boxes",
+            NodeStyle::Pills => "pills",
+            NodeStyle::Bubbles => "bubbles",
+            NodeStyle::Underline => "underline",
+            NodeStyle::TextOnly => "text",
+            NodeStyle::Cartoon => "cartoon",
+            NodeStyle::Sketch => "sketch",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            NodeStyle::Classic => "Classic",
+            NodeStyle::Boxes => "Boxes",
+            NodeStyle::Pills => "Pills",
+            NodeStyle::Bubbles => "Bubbles",
+            NodeStyle::Underline => "Underline",
+            NodeStyle::TextOnly => "Text only",
+            NodeStyle::Cartoon => "Cartoon",
+            NodeStyle::Sketch => "Hand-drawn",
+        }
+    }
+    /// Slug, name, or a common alias, any case.
+    pub fn parse(s: &str) -> Option<NodeStyle> {
+        let k: String = s.trim().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let alias = match k.as_str() {
+            "box" | "boxed" => "boxes",
+            "pill" | "capsule" | "capsules" => "pills",
+            "bubble" | "ellipse" | "ellipses" | "oval" | "ovals" => "bubbles",
+            "underlined" | "line" => "underline",
+            "textonly" | "plain" | "none" | "minimal" => "text",
+            "comic" | "toon" => "cartoon",
+            "handdrawn" | "hand" | "sketchy" | "drawn" => "sketch",
+            other => other,
+        };
+        NodeStyle::ALL.into_iter().find(|n| n.slug() == alias)
+    }
+    /// Font family for all map text in this style.
+    pub fn font(self) -> &'static str {
+        match self {
+            NodeStyle::Sketch => HAND,
+            _ => SANS,
+        }
+    }
+    /// Connector widths are multiplied by this.
+    pub fn edge_scale(self) -> f32 {
+        match self {
+            NodeStyle::Cartoon => 1.6,
+            _ => 1.0,
+        }
+    }
+}
+
+#[cfg(not(test))]
+static NODE_STYLE: AtomicUsize = AtomicUsize::new(0);
+
+// Tests run in parallel threads; each sees only the style it set itself.
+#[cfg(test)]
+thread_local! {
+    static NODE_STYLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn node_style() -> NodeStyle {
+    #[cfg(not(test))]
+    let i = NODE_STYLE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let i = NODE_STYLE.with(|c| c.get());
+    NodeStyle::ALL[i.min(NodeStyle::ALL.len() - 1)]
+}
+
+pub fn set_node_style(s: NodeStyle) {
+    let i = NodeStyle::ALL.iter().position(|n| *n == s).unwrap_or(0);
+    #[cfg(not(test))]
+    NODE_STYLE.store(i, Ordering::Relaxed);
+    #[cfg(test)]
+    NODE_STYLE.with(|c| c.set(i));
+}
+
+/// Handwriting face used by the Hand-drawn style.
+pub const HAND: &str = "Patrick Hand";
+
 /// Bundled fonts (SIL Open Font License, see assets/fonts).
 pub static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/InstrumentSans-400.ttf"),
@@ -171,6 +273,7 @@ pub static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/PatrickHand-Regular.ttf"),
 ];
 
 /// Tests that change the global theme hold this so they do not interleave.
@@ -232,6 +335,17 @@ mod tests {
             }
         }
         assert!(fails.is_empty(), "{fails:#?}");
+    }
+
+    #[test]
+    fn node_style_names() {
+        for n in NodeStyle::ALL {
+            assert_eq!(NodeStyle::parse(n.slug()), Some(n));
+            assert_eq!(NodeStyle::parse(n.name()), Some(n));
+        }
+        assert_eq!(NodeStyle::parse("hand drawn"), Some(NodeStyle::Sketch));
+        assert_eq!(NodeStyle::parse("Ellipse"), Some(NodeStyle::Bubbles));
+        assert_eq!(NodeStyle::parse("nope"), None);
     }
 
     #[test]

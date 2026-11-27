@@ -7,7 +7,9 @@ mod doc;
 mod export;
 mod keys;
 mod layout;
+mod outline;
 mod search;
+mod shape;
 mod theme;
 mod view;
 
