@@ -1,6 +1,11 @@
 {
   "format": "mindproject/1",
-  "layout": "graph",
+  "layout": "org-chart",
+  "columns": [
+    "Status",
+    "Owner",
+    "Due"
+  ],
   "root": {
     "id": "e508a58f",
     "text": "mind — README",
@@ -315,6 +320,7 @@
         "id": "e426e801",
         "text": "Themes",
         "note": "Space T previews live; Enter keeps, Esc goes back. Saved in settings.json and used for exports.",
+        "folded": true,
         "children": [
           {
             "id": "834fe47f",

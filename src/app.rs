@@ -52,6 +52,20 @@ pub struct Palette {
     /// Theme choice when the palette opened, restored on Esc after previews.
     origin_theme: usize,
     folds: Vec<(NodeId, bool)>,
+    /// Tab completion in progress, vim style.
+    pub wild: Option<Wild>,
+}
+
+/// Vim-style completion: Tab puts the next candidate in the input, Shift+Tab
+/// the previous one; past either end it comes back to what you typed. Any
+/// other key keeps the current text and ends the cycle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wild {
+    /// What was typed before the first Tab.
+    pub original: String,
+    pub items: Vec<String>,
+    /// The candidate in the input; None means the original.
+    pub pos: Option<usize>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -288,6 +302,71 @@ pub fn list_examples(dir: &Path) -> Vec<(PathBuf, String, LayoutKind)> {
         .collect();
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     out
+}
+
+/// Ex commands offered by Tab when nothing in the list matches better.
+const EX_COMMANDS: &[&str] = &[
+    "write", "saveas", "edit", "quit", "wq", "qall", "new", "window", "column", "delcolumn", "theme", "colorscheme", "style", "role", "ask", "claude",
+    "focus", "motion", "version",
+];
+
+fn dedup_keep_order(v: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|s| seen.insert(s.clone()));
+}
+
+/// The text that names a palette row (what Tab puts in the input).
+fn row_text(doc: &Doc, r: &Row) -> Option<String> {
+    Some(match r {
+        Row::Ex(..) => return None,
+        Row::Command(i, _) => keys::COMMANDS[*i].name.to_string(),
+        Row::Node(h) => doc.contains(h.id).then(|| doc.get(h.id).text.replace('\n', " "))?,
+        Row::Path(p, _) => display_path(p),
+        Row::Template(i, _) => TEMPLATES[*i].name.to_string(),
+        Row::Field(name, ..) => name.clone(),
+        Row::Theme(i, _) => {
+            if *i == crate::theme::AUTO {
+                "Auto".to_string()
+            } else {
+                crate::theme::THEMES[*i].name.to_string()
+            }
+        }
+        Row::Example(_, _, title, _) => title.clone(),
+    })
+}
+
+/// File-name completion like vim's: entries of the typed folder that start
+/// with the typed name (any case), folders first and ending in "/", hidden
+/// ones only when the name starts with ".". Keeps a leading ~ as typed.
+pub fn path_completions(typed: &str) -> Vec<String> {
+    let (dir_part, name) = match typed.rfind('/') {
+        Some(i) => (&typed[..=i], &typed[i + 1..]),
+        None => ("", typed),
+    };
+    let dir = if dir_part.is_empty() { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")) } else { expand_path(dir_part) };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return vec![] };
+    let low = name.to_lowercase();
+    let mut dirs = vec![];
+    let mut files = vec![];
+    for e in entries.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with('.') && !name.starts_with('.') {
+            continue;
+        }
+        if !n.to_lowercase().starts_with(&low) {
+            continue;
+        }
+        let is_dir = e.path().is_dir();
+        if is_dir {
+            dirs.push(format!("{dir_part}{n}/"));
+        } else if n.ends_with(".mind") {
+            files.push(format!("{dir_part}{n}"));
+        }
+    }
+    dirs.sort_by_key(|s| s.to_lowercase());
+    files.sort_by_key(|s| s.to_lowercase());
+    dirs.extend(files);
+    dirs
 }
 
 /// Claude's edits under review: the nodes it added or changed.
@@ -1077,6 +1156,7 @@ impl App {
                 self.follow = true;
             }
             Action::AskClaude(q) => self.ask_claude(&q),
+            Action::Version => self.info(format!("mind {}", env!("CARGO_PKG_VERSION"))),
             Action::ClaudeSetting(arg) => self.claude_setting(&arg),
             Action::SetFocus(on) => {
                 let on = on.unwrap_or(!crate::theme::focus_mode());
@@ -1703,6 +1783,7 @@ impl App {
             origin: self.selected,
             origin_theme: crate::theme::choice(),
             folds,
+            wild: None,
         });
         self.mode = Mode::Palette;
         self.resolver.reset();
@@ -1890,6 +1971,9 @@ impl App {
             return true;
         };
         let n = pal.rows.len();
+        if key != "tab" && key != "shift-tab" {
+            pal.wild = None;
+        }
         match key {
             "escape" => {
                 self.close_palette(true);
@@ -1910,11 +1994,11 @@ impl App {
                 return true;
             }
             "tab" => {
-                if let Some(Row::Command(i, _)) = pal.rows.get(pal.sel) {
-                    let name = keys::COMMANDS[*i].name;
-                    pal.input = TextEdit::new(name, true, false);
-                    self.refresh_palette();
-                }
+                self.complete(1);
+                return true;
+            }
+            "shift-tab" => {
+                self.complete(-1);
                 return true;
             }
             "enter" => {
@@ -1934,6 +2018,121 @@ impl App {
             }
             EditOutcome::Ignored => false,
             _ => true,
+        }
+    }
+
+    // ---- tab completion ------------------------------------------------------
+
+    /// Step through completions (+1 Tab, -1 Shift+Tab).
+    fn complete(&mut self, dir: i32) {
+        let Some(pal) = self.palette.as_ref() else { return };
+        let mut wild = match pal.wild.clone() {
+            Some(w) => w,
+            None => {
+                let items = self.completions();
+                if items.is_empty() {
+                    return;
+                }
+                Wild { original: pal.input.text.clone(), items, pos: None }
+            }
+        };
+        let n = wild.items.len();
+        wild.pos = match (wild.pos, dir > 0) {
+            (None, true) => Some(0),
+            (None, false) => Some(n - 1),
+            (Some(i), true) => (i + 1 < n).then_some(i + 1),
+            (Some(i), false) => i.checked_sub(1),
+        };
+        let text = wild.pos.map(|i| wild.items[i].clone()).unwrap_or_else(|| wild.original.clone());
+        // A single match is simply completed; the next Tab starts afresh
+        // (inside the folder, when it was a folder).
+        let keep = n > 1;
+        let Some(pal) = self.palette.as_mut() else { return };
+        pal.input = TextEdit::new(&text, true, false);
+        self.refresh_palette();
+        let Some(pal) = self.palette.as_mut() else { return };
+        pal.wild = keep.then_some(wild);
+        // Point the list at the row the text names, so Enter acts on it.
+        if let Some(i) = pal.rows.iter().position(|r| row_text(&self.doc, r).as_deref() == Some(text.as_str())) {
+            pal.sel = i;
+        }
+        self.preview_palette();
+    }
+
+    /// Candidates for what is in the dialog's input now.
+    fn completions(&self) -> Vec<String> {
+        let Some(pal) = self.palette.as_ref() else { return vec![] };
+        let q = pal.input.text.clone();
+        let from_rows = || -> Vec<String> {
+            let mut v: Vec<String> = pal.rows.iter().filter_map(|r| row_text(&self.doc, r)).collect();
+            dedup_keep_order(&mut v);
+            v
+        };
+        match pal.kind {
+            PaletteKind::SaveAs => path_completions(&q),
+            // Recent maps by name, or the file system once it looks like a path.
+            PaletteKind::Open | PaletteKind::OpenRecent => {
+                if q.starts_with(['/', '~', '.']) || q.contains('/') {
+                    path_completions(&q)
+                } else {
+                    from_rows()
+                }
+            }
+            PaletteKind::AskClaude => vec![],
+            PaletteKind::Command => {
+                let trimmed = q.trim_start();
+                match trimmed.split_once(char::is_whitespace) {
+                    Some((cmd, arg)) => {
+                        let arg = arg.trim_start();
+                        let fields: Vec<String> = {
+                            let mut f: Vec<String> = self.doc.columns.clone();
+                            for id in self.doc.preorder() {
+                                f.extend(self.doc.get(id).fields.keys().cloned());
+                            }
+                            dedup_keep_order(&mut f);
+                            f
+                        };
+                        let pick = |cands: Vec<String>, part: &str| -> Vec<String> {
+                            let low = part.to_lowercase();
+                            cands.into_iter().filter(|c| c.to_lowercase().starts_with(&low)).collect()
+                        };
+                        let (cands, prefix) = match cmd {
+                            "e" | "edit" | "o" | "open" | "w" | "write" | "saveas" | "sav" | "win" | "window" => {
+                                (path_completions(arg), String::new())
+                            }
+                            "theme" | "colorscheme" | "colo" => {
+                                let mut t = vec!["auto".to_string()];
+                                t.extend(crate::theme::THEMES.iter().map(|t| t.slug.to_string()));
+                                (pick(t, arg), String::new())
+                            }
+                            "style" => (pick(crate::theme::NodeStyle::ALL.iter().map(|s| s.slug().to_string()).collect(), arg), String::new()),
+                            "focus" | "motion" | "animation" => (pick(vec!["on".into(), "off".into()], arg), String::new()),
+                            "role" => (pick(crate::doc::Role::ALL.iter().map(|r| r.key().to_string()).collect(), arg), String::new()),
+                            "column" | "col" | "field" | "delcolumn" | "delcol" => (pick(fields, arg), String::new()),
+                            "claude" => match arg.split_once(char::is_whitespace) {
+                                Some(("model", m)) => (pick(vec!["sonnet".into(), "opus".into(), "haiku".into(), "fable".into(), "default".into()], m.trim_start()), "model ".to_string()),
+                                Some(("path", p)) => (path_completions(p.trim_start()), "path ".to_string()),
+                                _ => (pick(vec!["code".into(), "api".into(), "model".into(), "path".into()], arg), String::new()),
+                            },
+                            _ => (vec![], String::new()),
+                        };
+                        cands.into_iter().map(|c| format!("{cmd} {prefix}{c}")).collect()
+                    }
+                    None => {
+                        // Command names in the list, then ex commands that start with what was typed.
+                        let mut v = from_rows();
+                        let low = trimmed.to_lowercase();
+                        for ex in EX_COMMANDS {
+                            if !low.is_empty() && ex.starts_with(&low) {
+                                v.push(ex.to_string());
+                            }
+                        }
+                        dedup_keep_order(&mut v);
+                        v
+                    }
+                }
+            }
+            _ => from_rows(),
         }
     }
 
@@ -2498,6 +2697,84 @@ mod tests {
         a.apply(Action::AskClaude("anything".into()));
         assert!(matches!(a.message, Some((_, Tone::Error, _))));
         crate::ai::set_settings(crate::ai::Settings::default());
+    }
+
+    #[test]
+    fn version_command() {
+        let mut a = built();
+        k(&mut a, ":");
+        typ(&mut a, "version");
+        k(&mut a, "enter");
+        match &a.message {
+            Some((m, Tone::Info, _)) => assert_eq!(m, &format!("mind {}", env!("CARGO_PKG_VERSION"))),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(keys::parse_ex("ver"), Some(Action::Version));
+    }
+
+    #[test]
+    fn tab_completes_like_vim() {
+        let mut a = built();
+        let input = |a: &App| a.palette.as_ref().unwrap().input.text.clone();
+        // Ex command arguments: cycle forward, back, and round to what was typed.
+        k(&mut a, ":");
+        typ(&mut a, "theme gr");
+        k(&mut a, "tab");
+        assert_eq!(input(&a), "theme gruvbox-light");
+        k(&mut a, "tab");
+        assert_eq!(input(&a), "theme gruvbox-dark");
+        k(&mut a, "tab");
+        assert_eq!(input(&a), "theme gr", "past the end: back to what was typed");
+        k(&mut a, "shift-tab");
+        assert_eq!(input(&a), "theme gruvbox-dark");
+        // Typing keeps the choice and ends the cycle.
+        typ(&mut a, "x");
+        assert_eq!(input(&a), "theme gruvbox-darkx");
+        assert!(a.palette.as_ref().unwrap().wild.is_none());
+        k(&mut a, "escape");
+        // A single match completes and the cycle ends.
+        k(&mut a, ":");
+        typ(&mut a, "style sk");
+        k(&mut a, "tab");
+        assert_eq!(input(&a), "style sketch");
+        assert!(a.palette.as_ref().unwrap().wild.is_none());
+        k(&mut a, "escape");
+        // File names: folders first with a slash; a lone folder opens on the next Tab.
+        let dir = tmpdir();
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        for f in ["a.mind", "ab.mind", "notes.txt", "maps/inner.mind"] {
+            std::fs::write(dir.join(f), "{}").unwrap();
+        }
+        let d = dir.to_string_lossy().to_string();
+        k(&mut a, ":");
+        typ(&mut a, &format!("e {d}/a"));
+        k(&mut a, "tab");
+        assert_eq!(input(&a), format!("e {d}/a.mind"));
+        k(&mut a, "tab");
+        assert_eq!(input(&a), format!("e {d}/ab.mind"));
+        k(&mut a, "escape");
+        k(&mut a, ":");
+        typ(&mut a, &format!("e {d}/m"));
+        k(&mut a, "tab");
+        assert_eq!(input(&a), format!("e {d}/maps/"));
+        k(&mut a, "tab");
+        assert_eq!(input(&a), format!("e {d}/maps/inner.mind"), "next Tab looks inside");
+        k(&mut a, "escape");
+        assert_eq!(path_completions(&format!("{d}/")).len(), 3, "txt files are left out: {:?}", path_completions(&format!("{d}/")));
+        // Find: Tab fills the node's name and Enter goes there.
+        k(&mut a, "/");
+        typ(&mut a, "auto");
+        k(&mut a, "tab");
+        assert_eq!(input(&a), "Autosave");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.get(a.selected).text, "Autosave");
+        // Command names still complete from the list.
+        k(&mut a, ":");
+        typ(&mut a, "export p");
+        k(&mut a, "tab");
+        assert!(input(&a).starts_with("export p"), "{}", input(&a));
+        k(&mut a, "escape");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

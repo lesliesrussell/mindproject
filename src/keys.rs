@@ -57,6 +57,8 @@ pub enum Action {
     AskClaude(String),
     /// :claude [code|api|model NAME|path PATH]
     ClaudeSetting(String),
+    /// :version
+    Version,
     /// Focus mode on or off (None toggles).
     SetFocus(Option<bool>),
     /// Animation on or off (None toggles).
@@ -599,6 +601,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "zoom out", detail: "Zoom out, keeping the selected node centred", keys: "-  Cmd+-", action: || Action::ZoomOut },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
     Command { name: "keys", detail: "Show every key binding", keys: "?", action: || Action::Help },
+    Command { name: "version", detail: "Show which version of mind this is", keys: ":version", action: || Action::Version },
 ];
 
 /// "" toggles; on/off and friends set.
@@ -636,6 +639,7 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("ask", false) => Action::AskClaude(arg.to_string()),
         ("ask", true) => Action::OpenPalette(PaletteKind::AskClaude),
         ("claude", _) => Action::ClaudeSetting(arg.to_string()),
+        ("version" | "ver", true) => Action::Version,
         ("focus", _) => Action::SetFocus(on_off(arg)?),
         ("motion" | "animation", _) => Action::SetMotion(on_off(arg)?),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),

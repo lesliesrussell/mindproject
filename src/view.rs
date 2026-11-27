@@ -1538,6 +1538,54 @@ impl MindView {
                     .child(input_el)
                     .child(div().text_size(px(12.)).text_color(c(th().sheet_muted)).child(count)),
             );
+        // Tab completion: the candidates on one line, the current one marked (vim's wildmenu).
+        if let Some(w) = pal.wild.as_ref().filter(|w| w.items.len() > 1) {
+            // Show a window of candidates around the current one that fits the width.
+            let budget = ((width - 40.0) / 8.0) as usize;
+            let label = |s: &String| -> String {
+                // Paths show their last part; commands their argument.
+                let t = s.trim_end_matches('/');
+                let last = match pal.kind {
+                    PaletteKind::Command => s.rsplit(' ').next().unwrap_or(s),
+                    _ => t.rsplit('/').next().unwrap_or(t),
+                };
+                if s.ends_with('/') { format!("{last}/") } else { last.to_string() }
+            };
+            let cur = w.pos.unwrap_or(0);
+            let (mut a, mut b) = (cur, cur + 1);
+            let mut used = label(&w.items[cur]).chars().count() + 2;
+            loop {
+                let mut grew = false;
+                if b < w.items.len() && used + label(&w.items[b]).chars().count() + 2 <= budget {
+                    used += label(&w.items[b]).chars().count() + 2;
+                    b += 1;
+                    grew = true;
+                }
+                if a > 0 && used + label(&w.items[a - 1]).chars().count() + 2 <= budget {
+                    a -= 1;
+                    used += label(&w.items[a]).chars().count() + 2;
+                    grew = true;
+                }
+                if !grew {
+                    break;
+                }
+            }
+            let mut strip = div().flex().gap(px(14.)).px(px(16.)).py(px(7.)).border_b_1().border_color(c(th().sheet_line)).font_family(MONO).text_size(px(12.)).overflow_hidden();
+            if a > 0 {
+                strip = strip.child(div().text_color(c(th().sheet_muted)).child("<"));
+            }
+            for (i, item) in w.items.iter().enumerate().take(b).skip(a) {
+                let on = w.pos == Some(i);
+                let mut el = div().flex_none().child(label(item));
+                el = if on { el.px(px(5.)).rounded(px(3.)).bg(c(th().sheet_mark)).text_color(c(th().sheet)) } else { el.text_color(c(th().sheet_muted)) };
+                strip = strip.child(el);
+            }
+            if b < w.items.len() {
+                strip = strip.child(div().text_color(c(th().sheet_muted)).child(">"));
+            }
+            strip = strip.child(div().ml_auto().flex_none().text_color(c(th().sheet_muted)).child(format!("{}/{}", w.pos.map(|p| p + 1).unwrap_or(0), w.items.len())));
+            sheet = sheet.child(strip);
+        }
 
         let start = if pal.sel >= max_rows { pal.sel + 1 - max_rows } else { 0 };
         let mut last_section = "";

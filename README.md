@@ -256,7 +256,16 @@ Text goes through the platform input method, so dead-key accents, Option-key cha
 IME composition (Chinese, Japanese, Korean) work; the composition is underlined while you type.
 
 Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (reload),
-`:q` (close window), `:q!`, `:wq`, `:qa` (quit all), `:new`, `:win [path]` (new window).
+`:q` (close window), `:q!`, `:wq`, `:qa` (quit all), `:new`, `:win [path]` (new window),
+`:version`.
+
+**Tab completes in every dialog, the way vim's command line does.** `Tab` puts the first
+candidate in the input and shows the others on a line underneath with the current one marked;
+`Tab` again moves to the next, `Shift+Tab` to the previous, and going past either end brings back
+what you typed. Any other key keeps the current text and carries on. It completes command names,
+file and folder names (`:e ~/Doc` → `~/Documents/`, and the next `Tab` looks inside), the
+arguments of `:theme`, `:colorscheme`, `:style`, `:role`, `:focus`, `:motion`, `:column` and
+`:claude`, node names in find, move-to and link-to, field names, templates, themes and examples.
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
@@ -411,7 +420,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 99 tests: the format, every layout (no overlapping nodes in any type or node style, folded
+`cargo test` runs 101 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
 (contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,
