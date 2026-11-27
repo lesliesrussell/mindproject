@@ -115,7 +115,14 @@ ditto "$APP" "$STAGE/mind.app"
 ln -s /Applications "$STAGE/Applications"
 cp examples/*.mind "$STAGE/Examples/"
 cp "packaging/macos/Read Me.txt" "$STAGE/Read Me.txt"
-hdiutil create -volname "mind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
+# diskutil image is the current tool (macOS 15+); hdiutil create still works
+# on older systems and is kept as the fallback.
+if diskutil image create from --help 2>&1 | grep -q -- '--volumeName'; then
+  diskutil image create from --format UDZO --volumeName "mind $VERSION" "$STAGE" "$DMG" >/dev/null \
+    || { echo "diskutil could not build the image; using hdiutil." >&2; hdiutil create -volname "mind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null; }
+else
+  hdiutil create -volname "mind $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
+fi
 hdiutil verify "$DMG" >/dev/null
 rm -rf "$DIST/dmg"
 
