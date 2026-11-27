@@ -261,6 +261,26 @@ pub fn set_node_style(s: NodeStyle) {
     NODE_STYLE.with(|c| c.set(i));
 }
 
+// ---- view settings ---------------------------------------------------------------
+
+static FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Focus mode: the selected branch stays lit and the rest of the map fades.
+pub fn focus_mode() -> bool {
+    FOCUS.load(Ordering::Relaxed)
+}
+pub fn set_focus_mode(on: bool) {
+    FOCUS.store(on, Ordering::Relaxed);
+}
+/// Animated camera and node movement (off: everything jumps).
+pub fn motion() -> bool {
+    MOTION.load(Ordering::Relaxed)
+}
+pub fn set_motion(on: bool) {
+    MOTION.store(on, Ordering::Relaxed);
+}
+
 /// Handwriting face used by the Hand-drawn style.
 pub const HAND: &str = "Patrick Hand";
 

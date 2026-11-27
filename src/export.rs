@@ -51,6 +51,9 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
     };
     let _ = write!(out, r#"<title>{}</title>"#, esc(&doc.get(doc.root).text));
     let _ = write!(out, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(th().ground));
+    if node_style() == NodeStyle::Sketch {
+        path(&mut out, &shape::paper(x0 - MARGIN, y0 - MARGIN, x1 + MARGIN, y1 + MARGIN, 36.0, 1.6));
+    }
 
     for f in &lay.frames {
         if f.kind == FrameKind::Card {
@@ -191,7 +194,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
                     hex(branch(n.color))
                 );
             }
-            Style::Plain | Style::Ellipse | Style::Underline | Style::Cartoon | Style::Sketch => {
+            Style::Plain | Style::Ellipse | Style::Underline | Style::Cartoon | Style::Sketch | Style::Dot => {
                 for s in shape::node_shapes(n, shape::seed_of(&node.uid), crate::layout::needs_mask(doc.layout, n.style)) {
                     path(&mut out, &s);
                 }
@@ -210,7 +213,9 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
             Align::Right => ("end", inner_r),
             Align::Center => ("middle", (inner_l + inner_r) / 2.0),
         };
-        let top = ny + RING + n.pad_y;
+        let (nx_, ny_) = shape::label_nudge(shape::seed_of(&node.uid));
+        let tx = tx + nx_;
+        let top = ny + RING + n.pad_y + ny_;
         let fw = if n.strong { 600 } else { weight(n.level) };
         for (i, line) in lines.iter().enumerate() {
             let by = top + i as f32 * lh + lh * 0.5 + fs * 0.35;
@@ -366,6 +371,38 @@ mod tests {
                 let l = layout(&d, &FontMeasure);
                 let s = svg(&d, &l, &FontMeasure);
                 std::fs::write(dir.join(format!("{file}-{}.png", ns.slug())), png(&s).unwrap()).unwrap();
+            }
+        }
+        // Selection marker on a branch in every style, for checking by eye.
+        let d = Doc::load(std::path::Path::new("examples/v0.1-scope.mind")).unwrap();
+        let sel = d.get(d.root).children[0];
+        for (kind, name) in [(crate::doc::LayoutKind::Balanced, "map"), (crate::doc::LayoutKind::OrgChart, "org"), (crate::doc::LayoutKind::Graph, "graph")] {
+            for ns in NodeStyle::ALL {
+                set_node_style(ns);
+                let mut d = d.clone();
+                d.layout = kind;
+                let l = layout(&d, &FontMeasure);
+                let mut s = svg(&d, &l, &FontMeasure);
+                let (x0, y0, ..) = l.bounds();
+                let (ox, oy) = (MARGIN - x0, MARGIN - y0);
+                let mut extra = String::new();
+                for (sh, a) in crate::shape::selection(l.get(sel).unwrap(), crate::shape::seed_of(&d.get(sel).uid)) {
+                    let fill = sh.fill.map(hex).unwrap_or("none".into());
+                    let stroke = sh.stroke.map(|(c, w)| format!(r#" stroke="{}" stroke-width="{w}""#, hex(c))).unwrap_or_default();
+                    extra.push_str(&format!(r#"<path d="{}" fill="{fill}" opacity="{a}"{stroke}/>"#, crate::shape::svg_d(&sh.segs, ox, oy)));
+                }
+                s = s.replace("</svg>", &format!("{extra}</svg>"));
+                std::fs::write(dir.join(format!("sel-{name}-{}.png", ns.slug())), png(&s).unwrap()).unwrap();
+            }
+        }
+        set_node_style(NodeStyle::Classic);
+        for file in ["v0.1-scope", "concept-links", "features-radial"] {
+            let mut d = Doc::load(std::path::Path::new(&format!("examples/{file}.mind"))).unwrap();
+            d.layout = crate::doc::LayoutKind::Graph;
+            for ns in [NodeStyle::Classic, NodeStyle::Sketch] {
+                set_node_style(ns);
+                let l = layout(&d, &FontMeasure);
+                std::fs::write(dir.join(format!("graph-{file}-{}.png", ns.slug())), png(&svg(&d, &l, &FontMeasure)).unwrap()).unwrap();
             }
         }
         set_node_style(NodeStyle::Classic);

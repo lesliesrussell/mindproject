@@ -87,6 +87,22 @@ pub enum Style {
     Cartoon,
     /// Wobbly double-stroked outline (Hand-drawn style).
     Sketch,
+    /// A dot in the branch color with the label under it (graph).
+    Dot,
+}
+
+/// Space between a graph dot and its label.
+pub const DOT_GAP: f32 = 3.0;
+
+impl Placed {
+    /// Diameter of a graph node's dot.
+    pub fn dot_d(&self) -> f32 {
+        (self.pad_y - DOT_GAP).max(0.0)
+    }
+    /// Centre of a graph node's dot.
+    pub fn dot_center(&self) -> (f32, f32) {
+        (self.cx(), self.y + RING + self.dot_d() / 2.0)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -319,7 +335,7 @@ pub fn color_of(doc: &Doc, id: NodeId) -> Option<u8> {
 /// Radial connectors run centre to centre and rely on node frames to hide
 /// their ends; frameless nodes there get a background-colored backing.
 pub fn needs_mask(kind: LayoutKind, style: Style) -> bool {
-    kind == LayoutKind::Radial && matches!(style, Style::Plain | Style::Underline)
+    matches!(kind, LayoutKind::Radial | LayoutKind::Graph) && matches!(style, Style::Plain | Style::Underline)
 }
 
 /// Size and style of one node box.
@@ -379,7 +395,7 @@ impl<'a> Ctx<'a> {
             return spec;
         }
         let applies = match self.doc.layout {
-            LayoutKind::Balanced | LayoutKind::RightTree | LayoutKind::OrgChart | LayoutKind::Radial | LayoutKind::Bracket => true,
+            LayoutKind::Balanced | LayoutKind::RightTree | LayoutKind::OrgChart | LayoutKind::Radial | LayoutKind::Bracket | LayoutKind::Graph => true,
             // Events and the fish head sit on a line; they keep a filled frame
             // so the line never runs through their text.
             LayoutKind::Timeline | LayoutKind::Fishbone => spec.style != Style::Plain && !matches!(ns, N::Underline | N::TextOnly),
@@ -422,6 +438,12 @@ impl<'a> Ctx<'a> {
             w += NOTE_W;
         }
         let h = lines.max(1) as f32 * spec.level.line_height() + 2.0 * (spec.pad_y + RING);
+        if spec.style == Style::Dot {
+            // Dot on top, label below: the top padding holds the dot.
+            let text_h = lines.max(1) as f32 * spec.level.line_height();
+            let w = w.max(spec.pad_y + 2.0 * RING);
+            return (w, spec.pad_y + text_h + 2.0 * RING + 2.0, tw, spec.pad_x, spec.pad_y);
+        }
         if spec.style == Style::Ellipse {
             // An ellipse through the corners of the text box is sqrt(2) times
             // its size; a little less keeps bubbles compact, since text rarely
@@ -534,6 +556,7 @@ pub fn layout(doc: &Doc, m: &dyn Measure) -> Layout {
         LayoutKind::Bracket => bracket(&mut cx),
         LayoutKind::Radial => radial(&mut cx),
         LayoutKind::Sentence => sentence(&mut cx),
+        LayoutKind::Graph => graph(&mut cx),
     };
     add_links(doc, &mut out);
     out
@@ -1505,12 +1528,220 @@ fn radial(cx: &mut Ctx) -> Layout {
     out
 }
 
+// ---- graph ---------------------------------------------------------------------------
+
+fn graph_spec(depth: usize, kids: usize) -> Spec {
+    // Dot size grows with level and with how many children hang off it.
+    let d = match depth {
+        0 => 18.0,
+        1 => 13.0,
+        _ => 8.0,
+    } + (kids.min(8) as f32) * 0.6;
+    let s = Spec::plain(depth.max(1)).styled(Style::Dot, 4.0, d + DOT_GAP);
+    if depth == 0 {
+        s.level(Level::Branch).max(200.0)
+    } else {
+        s.max(150.0)
+    }
+}
+
+/// Where graph edges meet a node: its dot, or its middle in other node styles.
+fn graph_anchor(p: &Placed) -> (f32, f32) {
+    if p.style == Style::Dot {
+        p.dot_center()
+    } else {
+        (p.cx(), p.cy())
+    }
+}
+
+thread_local! {
+    /// Last graph positions by node id, so a changed map settles from where it
+    /// was instead of rearranging from scratch, plus the last finished result.
+    static GRAPH_MEMORY: std::cell::RefCell<(HashMap<String, (f32, f32)>, Option<(u64, Vec<(f32, f32)>)>)> = Default::default();
+}
+
+/// Force-directed layout: tree edges and links are springs, every pair of
+/// nodes repels, a weak pull keeps the network centred, and a final pass
+/// pushes apart any boxes that still touch. The root stays at the origin.
+fn graph(cx: &mut Ctx) -> Layout {
+    use std::hash::{Hash, Hasher};
+    let doc = cx.doc;
+    let ids: Vec<NodeId> = doc.visible();
+    let index: HashMap<NodeId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let specs: Vec<Spec> = ids.iter().map(|id| graph_spec(doc.depth(*id), cx.kids(*id).len())).collect();
+    let sizes: Vec<(f32, f32)> = ids.iter().zip(&specs).map(|(id, sp)| {
+        let (w, h, _) = cx.size(*id, *sp);
+        (w, h)
+    }).collect();
+    let mut springs: Vec<(usize, usize, f32, f32)> = vec![]; // a, b, rest length, stiffness
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(p) = doc.get(*id).parent.and_then(|p| index.get(&p)) {
+            let rest = 60.0 + (sizes[i].0 + sizes[*p].0) * 0.25;
+            springs.push((*p, i, rest, 0.06));
+        }
+    }
+    for l in &doc.links {
+        if let (Some(a), Some(b)) = (index.get(&l.from), index.get(&l.to)) {
+            springs.push((*a, *b, 160.0, 0.015));
+        }
+    }
+
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (i, id) in ids.iter().enumerate() {
+        doc.get(*id).uid.hash(&mut h);
+        ((sizes[i].0 * 2.0) as i32, (sizes[i].1 * 2.0) as i32).hash(&mut h);
+    }
+    for sp in &springs {
+        (sp.0, sp.1).hash(&mut h);
+    }
+    let key = h.finish();
+    let cached = GRAPH_MEMORY.with(|m| m.borrow().1.as_ref().filter(|(k, v)| *k == key && v.len() == ids.len()).map(|(_, v)| v.clone()));
+
+    let pos = match cached {
+        Some(p) => p,
+        None => {
+            let memory = GRAPH_MEMORY.with(|m| m.borrow().0.clone());
+            let p = graph_simulate(cx, &ids, &sizes, &springs, &memory);
+            GRAPH_MEMORY.with(|m| {
+                let mut m = m.borrow_mut();
+                for (i, id) in ids.iter().enumerate() {
+                    m.0.insert(doc.get(*id).uid.clone(), p[i]);
+                }
+                m.1 = Some((key, p.clone()));
+            });
+            p
+        }
+    };
+
+    let mut out = Layout::default();
+    for (i, id) in ids.iter().enumerate() {
+        let (w, h) = sizes[i];
+        let d = doc.depth(*id);
+        let mut p = cx.placed(*id, pos[i].0 - w / 2.0, pos[i].1 - h / 2.0, specs[i], d, if d == 0 { Side::Root } else { Side::Right }, Flow::Right, Align::Center);
+        p.badge_before = false;
+        out.push(p);
+    }
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(parent) = doc.get(*id).parent {
+            if let (Some(a), Some(b)) = (out.get(parent), out.get(*id)) {
+                let width = if a.depth == 0 { 1.8 } else { 1.2 };
+                out.edges.push(Edge { pts: vec![graph_anchor(a), graph_anchor(b)], shape: EdgeShape::Poly, color: out.nodes[i].color, width });
+            }
+        }
+    }
+    out
+}
+
+fn graph_simulate(cx: &Ctx, ids: &[NodeId], sizes: &[(f32, f32)], springs: &[(usize, usize, f32, f32)], memory: &HashMap<String, (f32, f32)>) -> Vec<(f32, f32)> {
+    let doc = cx.doc;
+    let n = ids.len();
+    let index: HashMap<NodeId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // Seed: where each node was last time, else around its parent on a
+    // spiral (deterministic), so new nodes grow out of their parent.
+    let mut pos = vec![(0.0f32, 0.0f32); n];
+    let mut fresh = 0usize;
+    for i in 0..n {
+        let id = ids[i];
+        if i == 0 {
+            continue;
+        }
+        if let Some(p) = memory.get(&doc.get(id).uid) {
+            pos[i] = *p;
+            continue;
+        }
+        fresh += 1;
+        let parent = doc.get(id).parent.and_then(|p| index.get(&p)).copied().unwrap_or(0);
+        let k = doc.index_in_parent(id).unwrap_or(0) as f32;
+        let depth = doc.depth(id) as f32;
+        let a = k * 2.399 + depth * 0.7 + (i as f32) * 0.01;
+        let r = 70.0 + 10.0 * depth;
+        pos[i] = (pos[parent].0 + r * a.cos(), pos[parent].1 + r * a.sin());
+    }
+    let iterations = if fresh * 4 < n { 120 } else { 400 };
+    let radius: Vec<f32> = sizes.iter().map(|(w, h)| (w * w + h * h).sqrt() / 2.0).collect();
+    for it in 0..iterations {
+        let temp = 30.0 * (1.0 - it as f32 / iterations as f32) + 0.5;
+        let mut force = vec![(0.0f32, 0.0f32); n];
+        for a in 0..n {
+            for b in a + 1..n {
+                let (dx, dy) = (pos[b].0 - pos[a].0, pos[b].1 - pos[a].1);
+                let d2 = (dx * dx + dy * dy).max(1.0);
+                let d = d2.sqrt();
+                let gap = (d - radius[a] - radius[b]).max(8.0);
+                let f = 9000.0 / (gap * gap) .max(64.0) + 6000.0 / d2;
+                let (fx, fy) = (dx / d * f, dy / d * f);
+                force[a].0 -= fx;
+                force[a].1 -= fy;
+                force[b].0 += fx;
+                force[b].1 += fy;
+            }
+        }
+        for &(a, b, rest, k) in springs {
+            let (dx, dy) = (pos[b].0 - pos[a].0, pos[b].1 - pos[a].1);
+            let d = (dx * dx + dy * dy).sqrt().max(0.01);
+            let f = k * (d - rest);
+            let (fx, fy) = (dx / d * f, dy / d * f);
+            force[a].0 += fx;
+            force[a].1 += fy;
+            force[b].0 -= fx;
+            force[b].1 -= fy;
+        }
+        for i in 1..n {
+            force[i].0 -= pos[i].0 * 0.004;
+            force[i].1 -= pos[i].1 * 0.004;
+            let (fx, fy) = force[i];
+            let m = (fx * fx + fy * fy).sqrt();
+            if m > 0.0 {
+                let step = m.min(temp);
+                pos[i].0 += fx / m * step;
+                pos[i].1 += fy / m * step;
+            }
+        }
+    }
+    // Push apart boxes that still touch (with a little air), root fixed.
+    for _ in 0..400 {
+        let mut moved = false;
+        for a in 0..n {
+            for b in a + 1..n {
+                let ox = (sizes[a].0 + sizes[b].0) / 2.0 + 8.0 - (pos[b].0 - pos[a].0).abs();
+                let oy = (sizes[a].1 + sizes[b].1) / 2.0 + 6.0 - (pos[b].1 - pos[a].1).abs();
+                if ox > 0.0 && oy > 0.0 {
+                    moved = true;
+                    // Separate along the cheaper axis; ties broken by index for determinism.
+                    let (sx, sy) = (if pos[b].0 >= pos[a].0 { 1.0 } else { -1.0 }, if pos[b].1 >= pos[a].1 { 1.0 } else { -1.0 });
+                    let (wa, wb) = if a == 0 { (0.0, 1.0) } else { (0.5, 0.5) };
+                    if ox < oy {
+                        pos[a].0 -= sx * ox * wa + 0.01;
+                        pos[b].0 += sx * ox * wb + 0.01;
+                    } else {
+                        pos[a].1 -= sy * oy * wa + 0.01;
+                        pos[b].1 += sy * oy * wb + 0.01;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    pos
+}
+
 // ---- relationships --------------------------------------------------------------------
 
 fn add_links(doc: &Doc, out: &mut Layout) {
     let tree = matches!(doc.layout, LayoutKind::Balanced | LayoutKind::RightTree);
     for l in &doc.links {
         let (Some(a), Some(b)) = (out.get(l.from).cloned(), out.get(l.to).cloned()) else { continue };
+        if doc.layout == LayoutKind::Graph {
+            // Graph links run between the dots, bowed a little so they read as links.
+            let (p0, p1) = (graph_anchor(&a), graph_anchor(&b));
+            let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+            let c1 = (p0.0 + dx / 3.0 - dy * 0.12, p0.1 + dy / 3.0 + dx * 0.12);
+            let c2 = (p0.0 + dx * 2.0 / 3.0 - dy * 0.12, p0.1 + dy * 2.0 / 3.0 + dx * 0.12);
+            out.edges.push(Edge { pts: vec![p0, c1, c2, p1], shape: EdgeShape::Link, color: None, width: 1.2 });
+            continue;
+        }
         let outward = |a: &Placed, b: &Placed| -> Option<Side> {
             match (a.side, b.side) {
                 (Side::Right, Side::Right) => Some(Side::Right),

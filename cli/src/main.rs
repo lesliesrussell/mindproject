@@ -535,6 +535,7 @@ fn layout_key(k: LayoutKind) -> &'static str {
         LayoutKind::TreeTable => "tree-table",
         LayoutKind::Bracket => "bracket",
         LayoutKind::Radial => "radial",
+        LayoutKind::Graph => "graph",
         LayoutKind::Sentence => "sentence",
     }
 }

@@ -89,6 +89,10 @@ pub struct App {
     /// Map coordinate shown at the viewport center.
     pub camera: (f32, f32),
     pub follow: bool,
+    /// The node the view was last arranged around. When the selection moves
+    /// to another node by keys, search or palette, the view centres on it;
+    /// edits to the same node only scroll as far as needed.
+    pub placed: Option<NodeId>,
     pub fit_pending: bool,
     pub layout: Layout,
     pub dirty: bool,
@@ -181,6 +185,7 @@ pub static TEMPLATES: &[Template] = &[
     },
     Template { name: "Bracket", detail: "Eight entrants, quarter-finals to final", kind: LayoutKind::Bracket, branches: &[], columns: &[], build: Some(bracket_template) },
     Template { name: "Radial map", detail: "Ideas on rings around a central topic", kind: LayoutKind::Radial, branches: &[], columns: &[], build: None },
+    Template { name: "Graph", detail: "Ideas as a floating network of dots and links", kind: LayoutKind::Graph, branches: &[], columns: &[], build: None },
     Template {
         name: "Sentence diagram",
         detail: "Reed–Kellogg: type the sentence as the root, then its words",
@@ -288,6 +293,12 @@ pub fn load_settings(dir: Option<&Path>) {
     if let Some(n) = v.get("node_style").and_then(|t| t.as_str()).and_then(crate::theme::NodeStyle::parse) {
         crate::theme::set_node_style(n);
     }
+    if let Some(b) = v.get("focus").and_then(|t| t.as_bool()) {
+        crate::theme::set_focus_mode(b);
+    }
+    if let Some(b) = v.get("motion").and_then(|t| t.as_bool()) {
+        crate::theme::set_motion(b);
+    }
 }
 
 pub fn save_settings(dir: Option<&Path>) {
@@ -296,6 +307,8 @@ pub fn save_settings(dir: Option<&Path>) {
     let mut v = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
     v["theme"] = serde_json::Value::String(crate::theme::choice_slug().to_string());
     v["node_style"] = serde_json::Value::String(crate::theme::node_style().slug().to_string());
+    v["focus"] = serde_json::Value::Bool(crate::theme::focus_mode());
+    v["motion"] = serde_json::Value::Bool(crate::theme::motion());
     let _ = doc::write_atomic(&path, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes());
 }
 
@@ -341,6 +354,7 @@ impl App {
             zoom: 1.0,
             camera: (0.0, 0.0),
             follow: true,
+            placed: None,
             fit_pending: false,
             layout: Layout::default(),
             dirty: false,
@@ -650,6 +664,60 @@ impl App {
         }
     }
 
+    /// Fit the map, centre a newly selected node, or keep the node being
+    /// edited in view. `vw`×`vh` is the map area in pixels.
+    pub fn update_camera(&mut self, vw: f32, vh: f32) {
+        if self.fit_pending {
+            self.fit_pending = false;
+            let (x0, y0, x1, y1) = self.layout.bounds();
+            let (bw, bh) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+            // Fit never enlarges past 100%; + zooms further when wanted.
+            self.zoom = ((vw - 96.0) / bw).min((vh - 96.0) / bh).clamp(0.25, 1.0);
+            self.camera = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            self.follow = false;
+            self.placed = Some(self.selected);
+            return;
+        }
+        if !self.follow {
+            return;
+        }
+        self.follow = false;
+        let Some(p) = self.layout.get(self.selected) else { return };
+        let z = self.zoom;
+        // Keep clear of whatever is open at the bottom edge, and only that.
+        let bottom_reserved = if self.palette.is_some() || self.help || !self.resolver.is_idle() {
+            (vh * 0.4).min(320.0)
+        } else if self.editing_note().is_some() || (self.editing_field().is_some() && self.doc.layout != LayoutKind::TreeTable) {
+            170.0
+        } else if self.banner.is_some() || self.conflict {
+            40.0
+        } else {
+            0.0
+        };
+        if self.placed != Some(self.selected) {
+            // Moved to another node: put it in the middle of the free area.
+            self.placed = Some(self.selected);
+            self.camera = (p.cx(), p.cy() + bottom_reserved / 2.0 / z);
+            return;
+        }
+        // Same node (typing, folding): scroll only as far as needed.
+        let margin = 64.0;
+        let sx0 = (p.x - self.camera.0) * z + vw / 2.0;
+        let sx1 = (p.x + p.w - self.camera.0) * z + vw / 2.0;
+        let sy0 = (p.y - self.camera.1) * z + vh / 2.0;
+        let sy1 = (p.y + p.h - self.camera.1) * z + vh / 2.0;
+        if sx1 - sx0 > vw - 2.0 * margin || sx0 < margin {
+            self.camera.0 -= (margin - sx0) / z;
+        } else if sx1 > vw - margin {
+            self.camera.0 += (sx1 - (vw - margin)) / z;
+        }
+        if sy0 < margin {
+            self.camera.1 -= (margin - sy0) / z;
+        } else if sy1 > vh - margin - bottom_reserved {
+            self.camera.1 += (sy1 - (vh - margin - bottom_reserved)) / z;
+        }
+    }
+
     pub fn select(&mut self, id: NodeId) {
         self.selected = id;
         self.follow = true;
@@ -869,11 +937,17 @@ impl App {
                     self.camera = (p.cx(), p.cy());
                 }
             }
-            Action::ZoomIn => self.zoom = (self.zoom * 1.2).min(3.0),
-            Action::ZoomOut => self.zoom = (self.zoom / 1.2).max(0.25),
-            Action::ZoomReset => {
-                self.zoom = 1.0;
-                self.follow = true;
+            // Zoom keeps the selected node in the middle, so + and - zoom into it.
+            ref z @ (Action::ZoomIn | Action::ZoomOut | Action::ZoomReset) => {
+                self.zoom = match z {
+                    Action::ZoomIn => (self.zoom * 1.25).min(4.0),
+                    Action::ZoomOut => (self.zoom / 1.25).max(0.2),
+                    _ => 1.0,
+                };
+                if let Some(p) = self.layout.get(sel) {
+                    self.camera = (p.cx(), p.cy());
+                    self.placed = Some(sel);
+                }
             }
             Action::ZoomFit => self.fit_pending = true,
             Action::OpenPalette(kind) => self.open_palette(kind),
@@ -932,6 +1006,19 @@ impl App {
             Action::ToggleOutline => {
                 self.outline = !self.outline;
                 self.follow = true;
+            }
+            Action::SetFocus(on) => {
+                let on = on.unwrap_or(!crate::theme::focus_mode());
+                crate::theme::set_focus_mode(on);
+                self.theme_changed = true;
+                save_settings(self.config_dir.as_deref());
+                self.info(if on { "Focus on: the selected branch stays lit" } else { "Focus off" });
+            }
+            Action::SetMotion(on) => {
+                let on = on.unwrap_or(!crate::theme::motion());
+                crate::theme::set_motion(on);
+                save_settings(self.config_dir.as_deref());
+                self.info(if on { "Animation on" } else { "Animation off" });
             }
             Action::SetNodeStyle(name) => match crate::theme::NodeStyle::parse(&name) {
                 Some(s) => self.set_node_style(s),
@@ -1169,6 +1256,7 @@ impl App {
         // The clicked node is on screen: moving the view under the pointer
         // would make the next click land somewhere else.
         self.follow = false;
+        self.placed = Some(id);
     }
 
     /// Drag-and-drop of `dragged` onto `target`.
@@ -2142,6 +2230,67 @@ mod tests {
         assert!(a.doc.links.is_empty(), "same target again removes it");
         k(&mut a, "u");
         assert_eq!(a.doc.links.len(), 1, "undoable");
+    }
+
+    #[test]
+    fn moving_centres_the_new_node_and_clicks_do_not() {
+        let mut a = built();
+        let cam = |a: &mut App| {
+            a.relayout(&Stub);
+            a.update_camera(1200.0, 800.0);
+            a.camera
+        };
+        let centre = |a: &App, id: NodeId| a.layout.get(id).map(|p| (p.cx(), p.cy())).unwrap();
+        cam(&mut a);
+        // Arrow-key moves centre each node they land on.
+        for key in ["g g", "l", "j", "h"] {
+            k(&mut a, key);
+            assert_eq!(cam(&mut a), centre(&a, a.selected), "after {key}");
+        }
+        // Search: jumping to a match centres it too.
+        let target = a.doc.preorder().into_iter().find(|id| a.doc.get(*id).text == "Recent files").unwrap();
+        k(&mut a, "/");
+        typ(&mut a, "recent");
+        k(&mut a, "enter");
+        assert_eq!(a.selected, target);
+        assert_eq!(cam(&mut a), centre(&a, target), "search result centred");
+        // Typing in the same node does not re-centre on every key.
+        k(&mut a, "A");
+        let before = cam(&mut a);
+        typ(&mut a, " x");
+        assert_eq!(cam(&mut a), before, "editing keeps the view still");
+        k(&mut a, "escape");
+        // A click selects without moving the view; the next edit keeps it still.
+        let root = a.doc.root;
+        let before = cam(&mut a);
+        a.click(Some(root), 1, false);
+        assert_eq!(cam(&mut a), before);
+        k(&mut a, "space a");
+        assert_ne!(a.selected, root, "added a child");
+        assert_eq!(cam(&mut a), centre(&a, a.selected), "the new node is a new place: centred");
+    }
+
+    #[test]
+    fn zoom_keys_zoom_on_the_selection() {
+        let mut a = built();
+        k(&mut a, "g g j l");
+        a.update_camera(1200.0, 800.0);
+        let sel = a.selected;
+        let c = a.layout.get(sel).map(|p| (p.cx(), p.cy())).unwrap();
+        a.camera = (0.0, 0.0);
+        k(&mut a, "+");
+        assert!(a.zoom > 1.0);
+        assert_eq!(a.camera, c, "zoomed in on the node");
+        k(&mut a, "- - -");
+        assert!(a.zoom < 1.0);
+        assert_eq!(a.camera, c);
+        k(&mut a, "cmd-=");
+        k(&mut a, "0");
+        assert_eq!(a.zoom, 1.0);
+        for _ in 0..30 {
+            k(&mut a, "+");
+        }
+        assert_eq!(a.zoom, 4.0, "capped");
     }
 
     #[test]

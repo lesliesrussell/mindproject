@@ -301,6 +301,8 @@ pub fn open_map_window(cx: &mut GpuiApp, path: Option<PathBuf>, pick_template: b
 enum DragKind {
     Pan,
     Node(crate::doc::NodeId),
+    /// Graph: hold a node and pull the network with it.
+    Pull(crate::doc::NodeId),
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +321,9 @@ pub struct MindView {
     outline_scroll: f32,
     viewport: (f32, f32),
     drag: Option<Drag>,
+    /// What is on screen between layouts: camera glide, sliding nodes, fades.
+    motion: crate::motion::Motion,
+    last_frame: Option<std::time::Instant>,
     /// Screen rect of the active text field, for the input method's popup.
     text_rect: Bounds<Pixels>,
     text_hit: Option<TextHit>,
@@ -362,6 +367,8 @@ impl MindView {
             outline_scroll: 0.0,
             viewport: (1280.0, 800.0),
             drag: None,
+            motion: crate::motion::Motion::default(),
+            last_frame: None,
             text_rect: Bounds::default(),
             text_hit: None,
             _quit_sub: quit_sub,
@@ -412,8 +419,8 @@ impl MindView {
 
     fn to_map(&self, sx: f32, sy: f32) -> (f32, f32) {
         let (vw, vh) = (self.viewport.0, self.viewport.1 - STATUS_H);
-        let z = self.app.zoom;
-        ((sx - vw / 2.0) / z + self.app.camera.0, (sy - vh / 2.0) / z + self.app.camera.1)
+        let (z, cam) = (self.motion.zoom.max(0.01), self.motion.cam);
+        ((sx - vw / 2.0) / z + cam.0, (sy - vh / 2.0) / z + cam.1)
     }
 
     fn badge_hit(&self, p: &Placed, mx: f32) -> bool {
@@ -437,7 +444,10 @@ impl MindView {
         let hit = self.app.layout.node_at(mx, my);
         let on_badge = hit.and_then(|id| self.app.layout.get(id)).map(|p| self.badge_hit(p, mx)).unwrap_or(false);
         self.app.click(hit, ev.click_count, on_badge);
+        let graph = self.app.doc.layout == crate::doc::LayoutKind::Graph;
         let kind = match hit {
+            // On a graph, dragging a node pulls the network; it springs back on release.
+            Some(id) if graph && ev.button == MouseButton::Left && ev.click_count == 1 && self.app.mode == Mode::Normal => DragKind::Pull(id),
             Some(id) if ev.button == MouseButton::Left && !self.app.doc.is_root(id) && ev.click_count == 1 && !on_badge && self.app.mode == Mode::Normal => {
                 DragKind::Node(id)
             }
@@ -452,6 +462,7 @@ impl MindView {
         let Some(mut d) = self.drag else { return };
         if ev.pressed_button.is_none() {
             self.drag = None;
+            self.motion.held = None;
             cx.notify();
             return;
         }
@@ -462,10 +473,13 @@ impl MindView {
         if d.active {
             match d.kind {
                 DragKind::Pan => {
-                    let z = self.app.zoom;
-                    self.app.camera.0 -= (sx - d.last.0) / z;
-                    self.app.camera.1 -= (sy - d.last.1) / z;
+                    let z = self.motion.zoom.max(0.01);
+                    self.app.camera = (self.motion.cam.0 - (sx - d.last.0) / z, self.motion.cam.1 - (sy - d.last.1) / z);
+                    self.motion.snap_camera(self.app.camera, self.app.zoom);
                     self.app.follow = false;
+                }
+                DragKind::Pull(id) => {
+                    self.motion.held = Some((id, self.to_map(sx, sy)));
                 }
                 DragKind::Node(dragged) => {
                     let (mx, my) = self.to_map(sx, sy);
@@ -499,6 +513,7 @@ impl MindView {
     }
 
     fn on_mouse_up(&mut self, _ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.motion.held = None;
         if let Some(d) = self.drag.take() {
             if let (true, DragKind::Node(dragged), Some((target, pos))) = (d.active, d.kind, d.target) {
                 self.app.drop_node(dragged, target, pos);
@@ -520,63 +535,22 @@ impl MindView {
             // Zoom around the pointer.
             let (sx, sy): (f32, f32) = (ev.position.x.into(), ev.position.y.into());
             let (mx, my) = self.to_map(sx, sy);
-            let z = (self.app.zoom * (dy * 0.002).exp()).clamp(0.25, 3.0);
+            let z = (self.motion.zoom * (dy * 0.002).exp()).clamp(0.2, 4.0);
             self.app.zoom = z;
             let (vw, vh) = (self.viewport.0, self.viewport.1 - STATUS_H);
             self.app.camera = (mx - (sx - vw / 2.0) / z, my - (sy - vh / 2.0) / z);
         } else {
-            let z = self.app.zoom;
-            self.app.camera.0 -= dx / z;
-            self.app.camera.1 -= dy / z;
+            let z = self.motion.zoom.max(0.01);
+            self.app.camera = (self.motion.cam.0 - dx / z, self.motion.cam.1 - dy / z);
         }
+        self.motion.snap_camera(self.app.camera, self.app.zoom);
         self.app.follow = false;
         cx.notify();
     }
 
     /// Fit or follow the selection before drawing.
     fn update_camera(&mut self, vw: f32, vh: f32) {
-        let app = &mut self.app;
-        if app.fit_pending {
-            app.fit_pending = false;
-            let (x0, y0, x1, y1) = app.layout.bounds();
-            let (bw, bh) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
-            // Fit never enlarges past 100%; + zooms further when wanted.
-            app.zoom = ((vw - 96.0) / bw).min((vh - 96.0) / bh).clamp(0.25, 1.0);
-            app.camera = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            app.follow = false;
-            return;
-        }
-        if !app.follow {
-            return;
-        }
-        app.follow = false;
-        let Some(p) = app.layout.get(app.selected) else { return };
-        let z = app.zoom;
-        let margin = 64.0;
-        // Keep clear of whatever is open at the bottom edge, and only that.
-        let bottom_reserved = if app.palette.is_some() || app.help || !app.resolver.is_idle() {
-            (vh * 0.4).min(320.0)
-        } else if app.editing_note().is_some() || (app.editing_field().is_some() && app.doc.layout != crate::doc::LayoutKind::TreeTable) {
-            170.0
-        } else if app.banner.is_some() || app.conflict {
-            40.0
-        } else {
-            0.0
-        };
-        let sx0 = (p.x - app.camera.0) * z + vw / 2.0;
-        let sx1 = (p.x + p.w - app.camera.0) * z + vw / 2.0;
-        let sy0 = (p.y - app.camera.1) * z + vh / 2.0;
-        let sy1 = (p.y + p.h - app.camera.1) * z + vh / 2.0;
-        if sx1 - sx0 > vw - 2.0 * margin || sx0 < margin {
-            app.camera.0 -= (margin - sx0) / z;
-        } else if sx1 > vw - margin {
-            app.camera.0 += (sx1 - (vw - margin)) / z;
-        }
-        if sy0 < margin {
-            app.camera.1 -= (margin - sy0) / z;
-        } else if sy1 > vh - margin - bottom_reserved {
-            app.camera.1 += (sy1 - (vh - margin - bottom_reserved)) / z;
-        }
+        self.app.update_camera(vw, vh);
     }
 
     fn click_text(&mut self, pos: gpui::Point<Pixels>, window: &mut Window) {
@@ -791,6 +765,14 @@ impl Render for MindView {
         self.app.relayout(&measure);
         self.run_visual_job(&measure);
         self.update_camera(vw, map_h);
+        let now = std::time::Instant::now();
+        let dt = self.last_frame.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0);
+        self.last_frame = Some(now);
+        let lit = crate::theme::focus_mode().then(|| crate::motion::lit(&self.app.doc, self.app.selected));
+        let app = &self.app;
+        if self.motion.step(&app.doc, &app.layout, app.camera, app.zoom, lit.as_ref(), crate::theme::motion() && !app.outline, dt) {
+            window.request_animation_frame();
+        }
 
         let mut root = div()
             .id("mind")
@@ -841,8 +823,13 @@ impl MindView {
     fn render_map(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let mut text_rect = None;
         let app = &self.app;
-        let z = app.zoom;
-        let cam = app.camera;
+        let z = self.motion.zoom.max(0.01);
+        let cam = self.motion.cam;
+        let (disp, edge_ends) = self.motion.display(&app.layout);
+        let motion = &self.motion;
+        // Zoomed far out, labels fade and nodes become dots (node map types only).
+        let detail = crate::motion::animates(app.doc.layout);
+        let label_a = |p: &Placed| if detail && p.id != app.selected { crate::motion::label_alpha(p, z) } else { 1.0 };
         let to_screen = move |x: f32, y: f32| ((x - cam.0) * z + vw / 2.0, (y - cam.1) * z + vh / 2.0);
 
         #[derive(Clone)]
@@ -850,6 +837,8 @@ impl MindView {
             pts: Vec<(f32, f32)>,
             shape: EdgeShape,
             color: u32,
+            /// Opacity (focus mode fades edges outside the lit branch).
+            a: f32,
             w: f32,
             /// Hand-drawn strokes, already in screen coordinates.
             rough: Option<[Vec<Seg>; 2]>,
@@ -867,11 +856,12 @@ impl MindView {
             Seg::Cubic(a, b, c) => Seg::Cubic(to_screen(a.0, a.1), to_screen(b.0, b.1), to_screen(c.0, c.1)),
             Seg::Close => Seg::Close,
         };
-        let edges: Vec<E> = app
-            .layout
+        let edges: Vec<E> = disp
             .edges
             .iter()
-            .map(|e| E {
+            .zip(&edge_ends)
+            .map(|(e, ends)| E {
+                a: ends.0.map(|n| motion.alpha(n)).unwrap_or(1.0).min(ends.1.map(|n| motion.alpha(n)).unwrap_or(1.0)),
                 pts: e.pts.iter().map(|(x, y)| to_screen(*x, *y)).collect(),
                 shape: e.shape,
                 color: if matches!(e.shape, EdgeShape::Stroke | EdgeShape::Dashed) {
@@ -900,12 +890,25 @@ impl MindView {
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .font_family(ns.font());
 
+        // Hand-drawn: paper grain under everything. Specks are placed per map
+        // cell so they scroll with the map; far out, coarser cells keep the
+        // density on screen about the same.
+        if ns == crate::theme::NodeStyle::Sketch {
+            let level = (0.7 / z).log2().ceil().max(0.0);
+            let cell = 36.0 * 2f32.powf(level);
+            let (mx0, my0) = (cam.0 - vw / 2.0 / z, cam.1 - vh / 2.0 / z);
+            let (mx1, my1) = (cam.0 + vw / 2.0 / z, cam.1 + vh / 2.0 / z);
+            let grain = shape::paper(mx0, my0, mx1, my1, cell, 1.6 / z);
+            let grain = vec![(Shape { segs: grain.segs.iter().map(to_screen_seg).collect(), ..grain }, 1.0)];
+            layer = layer.child(canvas(|_, _, _| {}, move |bounds, _, window, _| paint_shapes(window, bounds, &grain, z)).absolute().left_0().top_0().size_full());
+        }
+
         // Frames (board columns and cards, matrix cells) sit behind everything.
-        let mut card_shapes: Vec<Shape> = vec![];
-        for f in &app.layout.frames {
+        let mut card_shapes: Vec<(Shape, f32)> = vec![];
+        for f in &disp.frames {
             if f.kind == FrameKind::Card {
                 if let Some(sh) = shape::card_shapes(f.x, f.y, f.w, f.h, (f.x.to_bits() as u64) << 32 | f.y.to_bits() as u64) {
-                    card_shapes.extend(sh.into_iter().map(|s| Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s }));
+                    card_shapes.extend(sh.into_iter().map(|s| (Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s }, 1.0)));
                     continue;
                 }
             }
@@ -939,7 +942,7 @@ impl MindView {
                                 }
                                 add_segs(&mut b, segs, ox, oy);
                                 if let Ok(path) = b.build() {
-                                    window.paint_path(path, c(e.color));
+                                    window.paint_path(path, { let mut h = c(e.color); h.a = e.a; h });
                                 }
                             }
                             if e.shape == EdgeShape::Link {
@@ -950,7 +953,7 @@ impl MindView {
                                 f.line_to(pt(tri[2]));
                                 f.close();
                                 if let Ok(path) = f.build() {
-                                    window.paint_path(path, c(e.color));
+                                    window.paint_path(path, { let mut h = c(e.color); h.a = e.a; h });
                                 }
                             }
                             continue;
@@ -986,12 +989,12 @@ impl MindView {
                                 f.line_to(pt(tri[2]));
                                 f.close();
                                 if let Ok(path) = f.build() {
-                                    window.paint_path(path, c(e.color));
+                                    window.paint_path(path, { let mut h = c(e.color); h.a = e.a; h });
                                 }
                             }
                         }
                         if let Ok(path) = b.build() {
-                            window.paint_path(path, c(e.color));
+                            window.paint_path(path, { let mut h = c(e.color); h.a = e.a; h });
                         }
                     }
                 },
@@ -1008,7 +1011,7 @@ impl MindView {
             _ => None,
         };
         let field_editing = app.editing_field().map(|(f, ed)| (f.clone(), ed.clone()));
-        for t in &app.layout.texts {
+        for t in &disp.texts {
             if let (Some((cx0, cy0, cw, ch)), Some(_)) = (table_cell, &field_editing) {
                 if t.x >= cx0 && t.x < cx0 + cw && t.y >= cy0 && t.y < cy0 + ch {
                     continue; // the editor draws this cell
@@ -1045,13 +1048,31 @@ impl MindView {
         }
 
         // Node outlines for the drawn styles, under the node text.
-        let node_shapes: Vec<Shape> = app
-            .layout
-            .nodes
-            .iter()
-            .flat_map(|p| shape::node_shapes(p, shape::seed_of(&app.doc.get(p.id).uid), crate::layout::needs_mask(app.doc.layout, p.style)))
-            .map(|s| Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s })
-            .collect();
+        // Far out, a node whose label has faded is drawn as a dot in its branch color.
+        let mut node_shapes: Vec<(Shape, f32)> = vec![];
+        for p in &disp.nodes {
+            let a = motion.alpha(p.id);
+            let la = label_a(p);
+            if la > 0.0 {
+                for s in shape::node_shapes(p, shape::seed_of(&app.doc.get(p.id).uid), crate::layout::needs_mask(app.doc.layout, p.style)) {
+                    node_shapes.push((Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s }, a * la));
+                }
+            }
+            if la < 1.0 {
+                let r = 3.5 / z;
+                let dot = shape::dot(p, r);
+                node_shapes.push((Shape { segs: dot.segs.iter().map(to_screen_seg).collect(), ..dot }, a * (1.0 - la)));
+            }
+        }
+        // The selection marker: a tint over the node and a ring around it.
+        let show_sel = app.mode != Mode::Palette || matches!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo));
+        if show_sel && app.editing_title().is_none() && !(app.doc.layout == crate::doc::LayoutKind::TreeTable && app.col > 0) {
+            if let Some(p) = disp.get(app.selected) {
+                for (s, a) in shape::selection(p, shape::seed_of(&app.doc.get(p.id).uid)) {
+                    node_shapes.push((Shape { segs: s.segs.iter().map(to_screen_seg).collect(), ..s }, a));
+                }
+            }
+        }
         if !node_shapes.is_empty() {
             layer = layer.child(canvas(|_, _, _| {}, move |bounds, _, window, _| paint_shapes(window, bounds, &node_shapes, z)).absolute().left_0().top_0().size_full());
         }
@@ -1060,10 +1081,14 @@ impl MindView {
         let searching = app.search.is_some();
         let drag = self.drag.filter(|d| d.active);
         let mut new_hit: Option<TextHit> = None;
-        for p in &app.layout.nodes {
+        for p in &disp.nodes {
             let (sx, sy) = to_screen(p.x, p.y);
             let (sw, sh) = (p.w * z, p.h * z);
             if sx + sw < -40.0 || sx > vw + 40.0 || sy + sh < -40.0 || sy > vh + 40.0 {
+                continue;
+            }
+            let fade = motion.alpha(p.id) * label_a(p);
+            if fade <= 0.01 {
                 continue;
             }
             let n = app.doc.get(p.id);
@@ -1096,6 +1121,7 @@ impl MindView {
                 Style::Marker => node = node.bg(c(th().ground)).rounded(px(sh / 2.0)).border_color(c(branch(p.color))),
                 Style::Ellipse => node = node.rounded(px(sh / 2.0)),
                 Style::Cartoon => node = node.rounded(px(10.0 * z)),
+                Style::Dot => node = node.items_start().pt(px(p.pad_y * z)),
                 Style::Plain | Style::Underline | Style::Sketch => {}
             }
             match p.align {
@@ -1111,7 +1137,16 @@ impl MindView {
                 node = node.border(px(RING * z)).border_color(c(th().branch[0])).bg(c(th().surface)).text_color(c(th().ink));
                 text_rect = Some(Bounds::new(point(px(sx), px(sy)), gpui::size(px(sw), px(sh))));
             } else if is_sel && table_cell.is_none() && (app.mode != Mode::Palette || palette_previews) {
-                node = node.border(px(RING * z)).border_color(c(th().ink));
+                // The ring and tint are drawn under the node (shape::selection).
+                if crate::theme::focus_mode() {
+                    // A soft glow in the accent color around the selection.
+                    let mut glow = c(th().accent());
+                    glow.a = 0.55;
+                    node = node.shadow(vec![gpui::BoxShadow { color: glow, offset: point(px(0.), px(0.)), blur_radius: px(16.0 * z.max(0.5)), spread_radius: px(1.0) }]);
+                }
+            }
+            if fade < 1.0 {
+                node = node.opacity(fade);
             }
             if let Some(d) = drag {
                 if d.kind == DragKind::Node(p.id) {
@@ -1141,6 +1176,13 @@ impl MindView {
                 None => text_el,
             };
             let mut inner = div().flex().items_center().gap(px(4.0 * z)).child(text_el);
+            if editing_this.is_none() {
+                // Hand-drawn labels sit a little unevenly, like handwriting.
+                let (dx, dy) = shape::label_nudge(shape::seed_of(&n.uid));
+                if dx != 0.0 || dy != 0.0 {
+                    inner = inner.relative().left(px(dx * z)).top(px(dy * z));
+                }
+            }
             if p.badge_before {
                 inner = inner.flex_row_reverse();
             }
@@ -1817,22 +1859,30 @@ fn add_segs(b: &mut PathBuilder, segs: &[Seg], ox: f32, oy: f32) {
 }
 
 /// Fill then stroke each shape (already in screen coordinates), back to front.
-fn paint_shapes(window: &mut Window, bounds: Bounds<gpui::Pixels>, shapes: &[Shape], z: f32) {
+fn paint_shapes(window: &mut Window, bounds: Bounds<gpui::Pixels>, shapes: &[(Shape, f32)], z: f32) {
     let ox: f32 = bounds.origin.x.into();
     let oy: f32 = bounds.origin.y.into();
-    for s in shapes {
+    let col = |u: u32, a: f32| {
+        let mut h = c(u);
+        h.a = a;
+        h
+    };
+    for (s, a) in shapes {
+        if *a <= 0.01 {
+            continue;
+        }
         if let Some(fill) = s.fill {
             let mut b = PathBuilder::fill();
             add_segs(&mut b, &s.segs, ox, oy);
             if let Ok(path) = b.build() {
-                window.paint_path(path, c(fill));
+                window.paint_path(path, col(fill, *a));
             }
         }
         if let Some((color, w)) = s.stroke {
             let mut b = PathBuilder::stroke(px((w * z).max(0.8)));
             add_segs(&mut b, &s.segs, ox, oy);
             if let Ok(path) = b.build() {
-                window.paint_path(path, c(color));
+                window.paint_path(path, col(color, *a));
             }
         }
     }

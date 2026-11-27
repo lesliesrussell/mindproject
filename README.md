@@ -88,12 +88,13 @@ drawn, so you can sketch as a mind map and present as a board.
 | Bracket | `Space l B` | A mirrored tree with every round in its own aligned column (tournaments, playoffs, elimination) |
 | Radial | `Space l R` | Levels on rings around the root, each branch getting a share of the circle |
 | Sentence diagram | `Space l S` | Reed–Kellogg: the root is the sentence, its words on a baseline, modifiers on slants below (see below) |
+| Graph | `Space l g` | A force-directed network like Obsidian's graph: dots sized by level and children, labels under them, links pulling related nodes together. Drag a node to pull the network; it springs back when you let go |
 
 **New map** (`Space n`, or `Cmd/Ctrl+N` for a new window) offers templates: mind map, logic
 chart, org chart, timeline, fishbone (People, Methods, Machines, Materials, Measurements,
 Environment), board (To do, In progress, Done), SWOT, priority matrix, empty matrix, document
 (Background, Proposal, Next steps), project tracker (tree table with Status, Owner, Due),
-bracket (eight entrants), radial map and sentence diagram (an empty subject and verb).
+bracket (eight entrants), radial map, graph and sentence diagram (an empty subject and verb).
 
 **Fields:** any node can carry named values. `Space v` lists the selected node's fields; pick one
 to edit it, or type a new name to add a field. Field names become the tree table's columns
@@ -156,6 +157,21 @@ Paper and Night Shift cut glare and blue light for long sessions and late hours.
 comfort; the evidence that screen blue light itself harms eyes is weak, so they make no medical
 claim.
 
+## Motion and focus
+
+The window animates: the view glides and zooms to the node you move to, nodes slide to their
+new places when you add, move, fold or switch map types, and new nodes grow out of their
+parent. On a graph the nodes sit on springs. `:motion off` turns animation off (saved with your
+settings); pages, tables, boards and sentence diagrams change without sliding.
+
+**Focus** (`Space h`, or `:focus on|off`) keeps the selected node's branch lit (its ancestors,
+everything under it and anything it links to), fades the rest of the map, and puts a soft glow
+around the selection. It follows the selection as you move and is saved with your settings.
+
+**Zooming out** fades labels: leaves first, then top-level branches; a node whose label has
+gone is drawn as a dot in its branch color, so a large map still shows its shape. The root and
+the selected node always keep their labels. Exports are not affected by focus or zoom detail.
+
 ## Node styles
 
 `Space S` (or `:style NAME`) changes how nodes are drawn, in every window. Like the theme, the
@@ -170,7 +186,7 @@ choice is saved in `settings.json` and used for PNG, SVG and PDF exports.
 | `u` | Underline | Text sitting on a line in its branch color; mind-map branches run along the lines |
 | `t` | Text only | No frames at all |
 | `k` | Cartoon | Boxes tinted with the branch color, thick outlines, hard shadows, heavier connectors |
-| `h` | Hand-drawn | Wobbly double-stroked outlines and connectors, in a handwriting font (Patrick Hand) |
+| `h` | Hand-drawn | Wobbly double-stroked outlines and connectors in a handwriting font (Patrick Hand), pencil shading on the root and top-level branches, labels that sit a little unevenly, and paper grain behind it all |
 
 The style restyles every node on mind maps, logic charts, org charts, radial trees and
 brackets, and the events and fish head of timelines and fishbones (their lists stay as they
@@ -181,6 +197,10 @@ The wobble of a hand-drawn node comes from its id, so it stays the same every ti
 ## Keys
 
 Press `?` in the app for the full list. The essentials:
+
+Whenever the selection lands on another node (by keys, search, `n`/`N`, the palette, adding or
+deleting), the view centres it, above any panel open at the bottom. Typing in a node only
+scrolls as far as needed to keep it in view, and clicking a node never moves the view.
 
 | Normal mode | |
 |---|---|
@@ -193,7 +213,7 @@ Press `?` in the app for the full list. The essentials:
 | `Alt+h j k l` | Move the node: along its siblings reorders, across indents or outdents. Follows the diagram, so in an org chart `Alt+h`/`Alt+l` reorder |
 | `za` `zc` `zo` `zM` `zR` | Fold toggle / fold / unfold / fold all / unfold all |
 | `u` `Ctrl+r` | Undo, redo |
-| `=` `+` `-` `0` `zz` | Zoom to fit, zoom in, zoom out, actual size, center the selection |
+| `=` `+` `-` `0` `zz` | Zoom to fit; zoom in / out on the selected node (also `Cmd+=` / `Cmd+-`, 20%–400%); actual size; center the selection |
 | `/` | Fuzzy-find a node by name. The map previews each result as you move |
 | `Space /` | Full-text search across titles and notes |
 | `n` `N` | Next / previous result of the last search |
@@ -216,7 +236,7 @@ Ex commands in the palette: `:w`, `:w path`, `:saveas path`, `:e path`, `:e!` (r
 
 Leader (`Space`): `a` add child · `s` add sibling · `r` rename · `t` note · `L` link to… ·
 `v` fields… · `d` delete · `f` fold · `F` fold all others · `c` color… · `m` move to… · `z` zoom to fit ·
-`o` outline view · `l` map type… · `/` search all text · `T` theme… · `S` node style… · `w` save · `e` export… · `n` new map… ·
+`o` outline view · `l` map type… · `/` search all text · `T` theme… · `S` node style… · `h` focus · `w` save · `e` export… · `n` new map… ·
 `N` new window · `p` open recent… · `x` open example… · `P` print… · `?` all keys.
 
 ## Mouse
@@ -364,7 +384,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 86 tests: the format, every layout (no overlapping nodes in any type or node style, folded
+`cargo test` runs 94 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
 (contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,

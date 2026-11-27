@@ -7,6 +7,7 @@ mod doc;
 mod export;
 mod keys;
 mod layout;
+mod motion;
 mod outline;
 mod search;
 mod shape;

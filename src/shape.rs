@@ -242,10 +242,123 @@ fn drawn(p: &Placed, seed: u64) -> Vec<Shape> {
             let fill = Shape { segs: round_rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 6.0), fill: Some(th().surface), stroke: None };
             let a = Shape { segs: rough_loop(&pts, seed, 1.6), fill: None, stroke: Some((line, width)) };
             let b = Shape { segs: rough_loop(&pts, seed ^ 0xA5A5, 1.3), fill: None, stroke: Some((line, width * 0.8)) };
-            vec![fill, a, b]
+            // The root and top-level branches get pencil shading.
+            let mut out = vec![fill];
+            if p.depth <= 1 {
+                out.push(hatch(x + 1.0, y + 1.0, w - 2.0, h - 2.0, mix(th().surface, line, 0.28), seed));
+            }
+            out.extend([a, b]);
+            out
+        }
+        Style::Dot => {
+            let (cx, cy) = p.dot_center();
+            let r = p.dot_d() / 2.0;
+            // The label gets a background-colored backing so lines between dots never cross it.
+            let ty = cy + r + 1.0;
+            let label = Shape { segs: round_rect(p.x + RING, ty, p.w - 2.0 * RING, p.y + p.h - RING - ty, 4.0), fill: Some(th().ground), stroke: None };
+            vec![label, Shape { segs: ellipse(cx, cy, r, r), fill: Some(line), stroke: Some((th().ground, 1.5)) }]
         }
         Style::Plain | Style::Boxed | Style::Marker => vec![],
     }
+}
+
+/// A plain dot at a node's centre (its dot, on a graph) in its branch color,
+/// for nodes too small to label when zoomed far out.
+pub fn dot(p: &Placed, r: f32) -> Shape {
+    let (cx, cy) = if p.style == Style::Dot { p.dot_center() } else { (p.cx(), p.cy()) };
+    let r = if p.style == Style::Dot { r.max(p.dot_d() / 2.0) } else { r };
+    Shape { segs: ellipse(cx, cy, r, r), fill: Some(if p.color.is_some() { branch(p.color) } else { th().ink }), stroke: None }
+}
+
+/// The selection marker: a soft tint behind the node and a ring in the
+/// accent color just outside it, shaped like the node (ellipse, capsule,
+/// rounded box, a circle round a graph dot, a pencil loop when hand-drawn).
+/// Each shape comes with its opacity. Outside the node, so it reads the same
+/// whether or not the node has a frame of its own.
+pub fn selection(p: &Placed, seed: u64) -> Vec<(Shape, f32)> {
+    let accent = th().accent();
+    let gap = 4.0;
+    let (x, y, w, h) = (p.x - gap, p.y - gap, p.w + 2.0 * gap, p.h + 2.0 * gap);
+    let tint = |segs: Vec<Seg>| (Shape { segs, fill: Some(accent), stroke: None }, 0.13);
+    let ring = |segs: Vec<Seg>| (Shape { segs, fill: None, stroke: Some((accent, 2.5)) }, 1.0);
+    match p.style {
+        Style::Ellipse => vec![tint(ellipse(p.cx(), p.cy(), p.w / 2.0, p.h / 2.0)), ring(ellipse(p.cx(), p.cy(), w / 2.0, h / 2.0))],
+        Style::Marker => vec![tint(round_rect(p.x, p.y, p.w, p.h, p.h / 2.0)), ring(round_rect(x, y, w, h, h / 2.0))],
+        Style::Dot => {
+            let (cx, cy) = p.dot_center();
+            let r = p.dot_d() / 2.0 + gap + 1.0;
+            let ty = cy + p.dot_d() / 2.0 + 1.0;
+            vec![tint(round_rect(p.x, ty, p.w, p.y + p.h - ty, 5.0)), ring(ellipse(cx, cy, r, r))]
+        }
+        Style::Sketch => {
+            let pts = round_rect_points(x, y, w, h, 9.0, 7.0);
+            vec![tint(round_rect(p.x, p.y, p.w, p.h, 6.0)), (Shape { segs: rough_loop(&pts, seed ^ 0x5E1, 1.4), fill: None, stroke: Some((accent, 2.2)) }, 1.0)]
+        }
+        Style::Cartoon => vec![ring(round_rect(x, y, w + 1.0, h + 1.0, 14.0))],
+        _ => vec![tint(round_rect(p.x, p.y, p.w, p.h, 5.0)), ring(round_rect(x, y, w, h, 8.0))],
+    }
+}
+
+/// Pencil shading: loose diagonal strokes across a box, each a little uneven,
+/// kept inside its rounded corners.
+fn hatch(x: f32, y: f32, w: f32, h: f32, color: u32, seed: u64) -> Shape {
+    let gap = 5.5;
+    let inset = 3.0;
+    let (x0, y0, x1, y1) = (x + inset, y + inset, x + w - inset, y + h - inset);
+    let mut segs = vec![];
+    // Lines x - y = c (falling to the right on screen), for every c that crosses the box.
+    let mut c = x0 - y1 + gap * (0.3 + 0.4 * noise(seed, 7).abs());
+    let mut i = 0u64;
+    while c < x1 - y0 {
+        // Clip the line y = x - c to the box.
+        let (xs, xe) = (x0.max(y0 + c), x1.min(y1 + c));
+        let (sx, sy, ex, ey) = (xs, xs - c, xe, xe - c);
+        let len = ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
+        if len > 4.0 {
+            // Strokes stop short of the ends at random, and wander slightly.
+            let a = 0.08 * noise(seed, i * 3).abs();
+            let b = 1.0 - 0.08 * noise(seed, i * 3 + 1).abs();
+            let wob = noise(seed, i * 3 + 2) * 0.8;
+            let p = |t: f32| (sx + (ex - sx) * t, sy + (ey - sy) * t);
+            let (p0, p1, pm) = (p(a), p(b), p((a + b) / 2.0));
+            segs.push(Seg::Move(p0.0, p0.1));
+            segs.push(Seg::Cubic((pm.0 + wob, pm.1 + wob), (pm.0 + wob, pm.1 + wob), p1));
+        }
+        c += gap + noise(seed, 1000 + i) * 0.9;
+        i += 1;
+    }
+    Shape { segs, fill: None, stroke: Some((color, 0.9)) }
+}
+
+/// How far the Hand-drawn style nudges a label off its line, so labels sit
+/// as unevenly as handwriting does. Zero in other styles.
+pub fn label_nudge(seed: u64) -> (f32, f32) {
+    if crate::theme::node_style() != NodeStyle::Sketch {
+        return (0.0, 0.0);
+    }
+    (noise(seed, 31) * 1.4, noise(seed, 37) * 1.6)
+}
+
+/// Paper grain for the Hand-drawn style: tiny specks scattered over
+/// (x0, y0)–(x1, y1) in map units, `size` across, roughly one per `cell`²,
+/// placed by cell so they stay put as the map scrolls. One shape, many dots.
+pub fn paper(x0: f32, y0: f32, x1: f32, y1: f32, cell: f32, size: f32) -> Shape {
+    let mut segs = vec![];
+    let (c0, r0) = ((x0 / cell).floor() as i64, (y0 / cell).floor() as i64);
+    let (c1, r1) = ((x1 / cell).ceil() as i64, (y1 / cell).ceil() as i64);
+    for r in r0..r1 {
+        for c in c0..c1 {
+            let seed = (c as u64).wrapping_mul(0x9E37_79B9) ^ (r as u64).wrapping_mul(0x85EB_CA6B);
+            for k in 0..3u64 {
+                let px = (c as f32 + 0.5 + noise(seed, k * 2) * 0.5) * cell;
+                let py = (r as f32 + 0.5 + noise(seed, k * 2 + 1) * 0.5) * cell;
+                let s = size * (0.6 + 0.5 * noise(seed, 50 + k).abs());
+                let tilt = noise(seed, 90 + k) * s * 0.6;
+                segs.extend([Seg::Move(px, py), Seg::Line(px + s, py + tilt), Seg::Line(px + s, py + tilt + s * 0.55), Seg::Line(px, py + s * 0.55), Seg::Close]);
+            }
+        }
+    }
+    Shape { segs, fill: Some(mix(th().ground, th().ink, if th().dark { 0.1 } else { 0.08 })), stroke: None }
 }
 
 /// A Card frame (board card, matrix cell) in a drawn style, or None to draw it as usual.
@@ -384,6 +497,22 @@ mod tests {
         // Ends stay on the node anchors.
         assert_eq!(a[0], Seg::Move(0.0, 0.0));
         assert_eq!(*a.last().unwrap(), Seg::Line(200.0, 80.0));
+    }
+
+    #[test]
+    fn hatching_stays_inside_and_paper_is_stable() {
+        let mut p = placed(Style::Sketch);
+        p.depth = 1;
+        let shapes = node_shapes(&p, 42, false);
+        assert_eq!(shapes.len(), 4, "fill, hatch, two outlines");
+        let (x0, y0, x1, y1) = bbox(&shapes[1].segs);
+        assert!(x0 >= p.x && y0 >= p.y && x1 <= p.x + p.w && y1 <= p.y + p.h, "hatch inside the node");
+        p.depth = 2;
+        assert_eq!(node_shapes(&p, 42, false).len(), 3, "leaves are not shaded");
+        let a = paper(0.0, 0.0, 200.0, 200.0, 40.0, 1.5);
+        let b = paper(-40.0, -40.0, 200.0, 200.0, 40.0, 1.5);
+        let starts = |s: &Shape| s.segs.iter().filter_map(|g| if let Seg::Move(x, y) = g { Some((x.to_bits(), y.to_bits())) } else { None }).collect::<std::collections::HashSet<_>>();
+        assert!(starts(&a).is_subset(&starts(&b)), "specks stay put when the view grows");
     }
 
     #[test]

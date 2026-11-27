@@ -53,6 +53,10 @@ pub enum Action {
     SetTheme(String),
     /// App-wide node style by name (see theme::NodeStyle).
     SetNodeStyle(String),
+    /// Focus mode on or off (None toggles).
+    SetFocus(Option<bool>),
+    /// Animation on or off (None toggles).
+    SetMotion(Option<bool>),
     /// Add a field name to the document's columns and edit it on the selection.
     AddField(String),
     /// Remove a column (values stay on the nodes).
@@ -264,6 +268,7 @@ pub static LAYOUT_MENU: Menu = Menu {
                 Item { key: "f", label: "Fishbone", target: act!(Action::SetLayout(LayoutKind::Fishbone)) },
                 Item { key: "B", label: "Bracket", target: act!(Action::SetLayout(LayoutKind::Bracket)) },
                 Item { key: "R", label: "Radial", target: act!(Action::SetLayout(LayoutKind::Radial)) },
+                Item { key: "g", label: "Graph", target: act!(Action::SetLayout(LayoutKind::Graph)) },
                 Item { key: "S", label: "Sentence diagram", target: act!(Action::SetLayout(LayoutKind::Sentence)) },
             ],
         },
@@ -314,6 +319,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "/", label: "Search all text", target: act!(Action::OpenPalette(PaletteKind::FullText)) },
                 Item { key: "T", label: "Theme…", target: act!(Action::OpenPalette(PaletteKind::Themes)) },
                 Item { key: "S", label: "Node style…", target: Target::Sub(&STYLE_MENU) },
+                Item { key: "h", label: "Focus (dim the rest)", target: act!(Action::SetFocus(None)) },
             ],
         },
         Group {
@@ -385,9 +391,17 @@ pub static NORMAL: &[(&str, &str, fn() -> Action)] = &[
     ("z R", "Unfold everything", || Action::UnfoldAll),
     ("z z", "Center selection", || Action::Center),
     ("=", "Zoom to fit", || Action::ZoomFit),
-    ("+", "Zoom in", || Action::ZoomIn),
-    ("-", "Zoom out", || Action::ZoomOut),
+    ("+", "Zoom in on the selection", || Action::ZoomIn),
+    ("-", "Zoom out from the selection", || Action::ZoomOut),
     ("0", "Actual size", || Action::ZoomReset),
+    ("cmd-=", "", || Action::ZoomIn),
+    ("cmd-+", "", || Action::ZoomIn),
+    ("cmd--", "", || Action::ZoomOut),
+    ("cmd-0", "", || Action::ZoomReset),
+    ("ctrl-=", "", || Action::ZoomIn),
+    ("ctrl-+", "", || Action::ZoomIn),
+    ("ctrl--", "", || Action::ZoomOut),
+    ("ctrl-0", "", || Action::ZoomReset),
     ("/", "Find node by name", || Action::OpenPalette(PaletteKind::FindNode)),
     (":", "Command palette", || Action::OpenPalette(PaletteKind::Command)),
     ("cmd-k", "", || Action::OpenPalette(PaletteKind::Command)),
@@ -546,6 +560,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "type tree-table", detail: "The outline with a column per field", keys: "Space l T", action: || Action::SetLayout(LayoutKind::TreeTable) },
     Command { name: "type bracket", detail: "Mirrored rounds, for tournaments and playoffs", keys: "Space l B", action: || Action::SetLayout(LayoutKind::Bracket) },
     Command { name: "type radial", detail: "Levels on rings around the root", keys: "Space l R", action: || Action::SetLayout(LayoutKind::Radial) },
+    Command { name: "type graph", detail: "A force-directed network of dots, like Obsidian's graph", keys: "Space l g", action: || Action::SetLayout(LayoutKind::Graph) },
     Command { name: "type sentence-diagram", detail: "Reed–Kellogg: the root is the sentence, its words on a baseline", keys: "Space l S", action: || Action::SetLayout(LayoutKind::Sentence) },
     Command { name: "role subject", detail: "Sentence diagram: before the full bar", keys: "Space g s", action: || Action::SetRole("subject".into()) },
     Command { name: "role verb", detail: "Sentence diagram: after the full bar", keys: "Space g v", action: || Action::SetRole("verb".into()) },
@@ -560,6 +575,8 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "column", detail: "Add a field column: :column Name (:delcolumn Name removes)", keys: ":column", action: || Action::OpenPalette(PaletteKind::Fields) },
     Command { name: "outline", detail: "Switch between map and outline view", keys: "Space o", action: || Action::ToggleOutline },
     Command { name: "theme", detail: "Pick a color theme: light, dark, eye comfort, or follow the system", keys: "Space T", action: || Action::OpenPalette(PaletteKind::Themes) },
+    Command { name: "focus", detail: "Keep the selected branch lit and fade the rest of the map", keys: "Space h", action: || Action::SetFocus(None) },
+    Command { name: "motion", detail: "Turn animation (gliding camera, sliding nodes) on or off", keys: ":motion", action: || Action::SetMotion(None) },
     Command { name: "style classic", detail: "Nodes as each map type draws them", keys: "Space S c", action: || Action::SetNodeStyle("classic".into()) },
     Command { name: "style boxes", detail: "Every node in a box", keys: "Space S b", action: || Action::SetNodeStyle("boxes".into()) },
     Command { name: "style pills", detail: "Every node in a capsule outlined in its branch color", keys: "Space S p", action: || Action::SetNodeStyle("pills".into()) },
@@ -569,9 +586,21 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "style cartoon", detail: "Tinted boxes, thick outlines, hard shadows", keys: "Space S k", action: || Action::SetNodeStyle("cartoon".into()) },
     Command { name: "style hand-drawn", detail: "Sketchy outlines and lines, handwriting font", keys: "Space S h", action: || Action::SetNodeStyle("sketch".into()) },
     Command { name: "zoom fit", detail: "Fit the whole map in the window", keys: "=", action: || Action::ZoomFit },
+    Command { name: "zoom in", detail: "Zoom in on the selected node", keys: "+  Cmd+=", action: || Action::ZoomIn },
+    Command { name: "zoom out", detail: "Zoom out, keeping the selected node centred", keys: "-  Cmd+-", action: || Action::ZoomOut },
     Command { name: "zoom reset", detail: "Actual size", keys: "0", action: || Action::ZoomReset },
     Command { name: "keys", detail: "Show every key binding", keys: "?", action: || Action::Help },
 ];
+
+/// "" toggles; on/off and friends set.
+fn on_off(arg: &str) -> Option<Option<bool>> {
+    match arg.to_lowercase().as_str() {
+        "" | "toggle" => Some(None),
+        "on" | "yes" | "true" | "1" => Some(Some(true)),
+        "off" | "no" | "false" | "0" => Some(Some(false)),
+        _ => None,
+    }
+}
 
 /// Parse a vim-style ex command typed in the `:` palette.
 pub fn parse_ex(input: &str) -> Option<Action> {
@@ -595,6 +624,8 @@ pub fn parse_ex(input: &str) -> Option<Action> {
         ("theme" | "colorscheme" | "colo", false) => Action::SetTheme(arg.to_string()),
         ("theme" | "colorscheme" | "colo", true) => Action::OpenPalette(PaletteKind::Themes),
         ("style", false) => Action::SetNodeStyle(arg.to_string()),
+        ("focus", _) => Action::SetFocus(on_off(arg)?),
+        ("motion" | "animation", _) => Action::SetMotion(on_off(arg)?),
         ("delcolumn" | "delcol", false) => Action::DelColumn(arg.to_string()),
         ("role", _) => Action::SetRole(arg.to_string()),
         ("new" | "enew", true) => Action::NewMap { force: false },

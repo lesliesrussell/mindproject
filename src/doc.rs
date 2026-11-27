@@ -76,11 +76,13 @@ pub enum LayoutKind {
     /// Sentence diagram (Reed–Kellogg): the root is the sentence, its
     /// children sit on the baseline and each word's children hang below it.
     Sentence,
+    /// Graph: a force-directed network of dots, like Obsidian's graph view.
+    Graph,
 }
 
 impl LayoutKind {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [LayoutKind; 12] = [
+    pub const ALL: [LayoutKind; 13] = [
         LayoutKind::Balanced,
         LayoutKind::RightTree,
         LayoutKind::OrgChart,
@@ -93,6 +95,7 @@ impl LayoutKind {
         LayoutKind::Bracket,
         LayoutKind::Radial,
         LayoutKind::Sentence,
+        LayoutKind::Graph,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -108,6 +111,7 @@ impl LayoutKind {
             LayoutKind::Bracket => "Bracket",
             LayoutKind::Radial => "Radial",
             LayoutKind::Sentence => "Sentence diagram",
+            LayoutKind::Graph => "Graph",
         }
     }
 }
