@@ -46,6 +46,12 @@ originals stay as they were. Opening the same example again reopens your copy.
 
 ## Build and run
 
+With [just](https://github.com/casey/just) (`brew install just`), `just` lists the common tasks:
+`just build`, `just run [maps…]`, `just test`, `just clean`, `just dmg` (`just dmg --universal`
+for both architectures), `just install` (builds the app, copies it to /Applications and links
+mindctl into `~/.local/bin`), `just install-cli` (mindctl only, from source) and `just uninstall`.
+The plain cargo commands below work too.
+
 Requires stable Rust (1.85 or newer).
 
 ```sh
