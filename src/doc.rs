@@ -23,7 +23,7 @@
 use anyhow::{bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 pub const FORMAT: &str = "mindproject/1";
 
@@ -43,6 +43,8 @@ pub struct Node {
     pub fields: BTreeMap<String, String>,
     /// Written by Claude and not yet edited by hand (shown with a small mark).
     pub ai: bool,
+    /// Links out of this map: to nodes in other maps, files and URLs.
+    pub refs: Vec<Ref>,
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
 }
@@ -180,6 +182,195 @@ impl Role {
     }
 }
 
+/// A link from a node to something outside its map. `to` is one of
+/// `other.mind#node-id` (a node in another map), `other.mind` (a whole map),
+/// a path to any other file, or a URL. Paths are relative to the map's
+/// folder (absolute for maps never saved), so a folder of maps can move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ref {
+    pub to: String,
+    /// What it pointed at when linked (node text or file name), for showing
+    /// without opening the target.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefTarget {
+    Url(String),
+    /// A map, and a node in it (`None`: the map itself).
+    Map(PathBuf, Option<String>),
+    File(PathBuf),
+}
+
+pub fn is_url(s: &str) -> bool {
+    let s = s.trim();
+    s.starts_with("mailto:") || s.split_once("://").is_some_and(|(scheme, rest)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') && !rest.is_empty())
+}
+
+impl Ref {
+    /// What `to` points at, with paths resolved against the map at `map`.
+    pub fn target(&self, map: Option<&Path>) -> RefTarget {
+        if is_url(&self.to) {
+            return RefTarget::Url(self.to.trim().to_string());
+        }
+        let (path, frag) = match self.to.rsplit_once('#') {
+            Some((p, f)) if p.ends_with(".mind") => (p, Some(f.to_string()).filter(|f| !f.is_empty())),
+            _ => (self.to.as_str(), None),
+        };
+        let p = resolve_ref_path(map, path);
+        if path.ends_with(".mind") {
+            RefTarget::Map(p, frag)
+        } else {
+            RefTarget::File(p)
+        }
+    }
+}
+
+/// A path as written in a ref, resolved: `~/` is home, relative paths are
+/// relative to the folder of the map at `map`.
+pub fn resolve_ref_path(map: Option<&Path>, p: &str) -> PathBuf {
+    let p = p.trim();
+    if let Some(rest) = p.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    let pb = PathBuf::from(p);
+    if pb.is_absolute() {
+        return pb;
+    }
+    match map.and_then(|m| m.parent()) {
+        Some(dir) => normalize(&dir.join(pb)),
+        None => pb,
+    }
+}
+
+/// `..` and `.` folded away without touching the file system.
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// How a ref stores `target`: relative to the folder of the map at `map`
+/// (with `/`, `..` as needed), or absolute when the map was never saved.
+pub fn ref_path(map: Option<&Path>, target: &Path) -> String {
+    let target = normalize(target);
+    let Some(dir) = map.and_then(|m| m.parent()).filter(|d| d.is_absolute() && target.is_absolute()) else {
+        return target.to_string_lossy().replace('\\', "/");
+    };
+    let dir = normalize(dir);
+    let a: Vec<Component> = dir.components().collect();
+    let b: Vec<Component> = target.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    // Only the root in common: an absolute path reads better than ../../..
+    if common <= 1 {
+        return target.to_string_lossy().replace('\\', "/");
+    }
+    let mut parts: Vec<String> = vec!["..".into(); a.len() - common];
+    parts.extend(b[common..].iter().map(|c| c.as_os_str().to_string_lossy().to_string()));
+    parts.join("/")
+}
+
+/// Folders not worth looking in for maps and files to link to.
+const SKIP_DIRS: &[&str] = &["target", "node_modules", "Library", "Applications"];
+
+/// Maps and other files under `dir` (a few levels down).
+fn walk_targets(dir: &Path, depth: usize, budget: &mut usize, maps: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    let mut subdirs = vec![];
+    for e in entries {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if depth < 3 && !SKIP_DIRS.contains(&name.as_str()) && !name.ends_with(".app") {
+                subdirs.push(p);
+            }
+        } else if p.extension().is_some_and(|x| x == "mind") {
+            maps.push(p);
+        } else {
+            files.push(p);
+        }
+    }
+    for d in subdirs {
+        walk_targets(&d, depth + 1, budget, maps, files);
+    }
+}
+
+/// The maps and other files near the map at `map`: its folder and
+/// subfolders, three levels down, at most a few thousand entries.
+pub fn nearby(map: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut maps, mut files) = (vec![], vec![]);
+    if let Some(dir) = map.parent() {
+        let mut budget = 4000;
+        walk_targets(dir, 0, &mut budget, &mut maps, &mut files);
+    }
+    (maps, files)
+}
+
+/// A node somewhere that links to the map at `target` (or to one of its
+/// nodes): the source map, the source node, and the target node id
+/// (`None`: the whole map).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backlink {
+    pub map: PathBuf,
+    pub uid: String,
+    pub text: String,
+    pub to: Option<String>,
+}
+
+/// The refs in `doc` (the map at `doc_path`) that point into `target`.
+pub fn backlinks_in(doc: &Doc, doc_path: &Path, target: &Path) -> Vec<Backlink> {
+    let target = normalize(target);
+    let mut out = vec![];
+    for id in doc.preorder() {
+        let n = doc.get(id);
+        for r in &n.refs {
+            if let RefTarget::Map(p, to) = r.target(Some(doc_path)) {
+                if normalize(&p) == target {
+                    out.push(Backlink { map: doc_path.to_path_buf(), uid: n.uid.clone(), text: n.text.lines().next().unwrap_or("").to_string(), to });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Links into the map at `target` from the maps in `maps` (not itself).
+pub fn backlinks_from(maps: &[PathBuf], target: &Path) -> Vec<Backlink> {
+    let mut out = vec![];
+    for m in maps.iter().take(200) {
+        if normalize(m) == normalize(target) {
+            continue;
+        }
+        if let Ok(d) = Doc::load(m) {
+            out.extend(backlinks_in(&d, m, target));
+        }
+    }
+    out
+}
+
 /// A relationship drawn between two nodes anywhere in the tree (concept-map style).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -206,6 +397,7 @@ pub struct Subtree {
     pub fields: BTreeMap<String, String>,
     pub folded: bool,
     pub color: Option<u8>,
+    pub refs: Vec<Ref>,
     pub children: Vec<Subtree>,
 }
 
@@ -225,7 +417,7 @@ impl Doc {
         self.next += 1;
         self.nodes.insert(
             id,
-            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, fields: BTreeMap::new(), ai: false, parent, children: vec![] },
+            Node { uid: new_uid(), text: text.to_string(), note: String::new(), folded: false, color: None, fields: BTreeMap::new(), ai: false, refs: vec![], parent, children: vec![] },
         );
         id
     }
@@ -482,6 +674,18 @@ impl Doc {
     }
 
     /// Add a relationship, or remove it if it already exists. Returns true if added.
+    /// Add a ref to `id`, or remove it if the node already has one to the
+    /// same place. True when added.
+    pub fn toggle_ref(&mut self, id: NodeId, r: Ref) -> bool {
+        let refs = &mut self.get_mut(id).refs;
+        if let Some(i) = refs.iter().position(|x| x.to == r.to) {
+            refs.remove(i);
+            return false;
+        }
+        refs.push(r);
+        true
+    }
+
     pub fn toggle_link(&mut self, from: NodeId, to: NodeId) -> bool {
         if from == to {
             return false;
@@ -523,6 +727,7 @@ impl Doc {
             fields: n.fields.clone(),
             folded: n.folded,
             color: n.color,
+            refs: n.refs.clone(),
             children: n.children.iter().map(|c| self.subtree(*c)).collect(),
         }
     }
@@ -535,6 +740,7 @@ impl Doc {
             n.folded = t.folded;
             n.color = t.color;
             n.fields = t.fields.clone();
+            n.refs = t.refs.clone();
         }
         let p = self.get_mut(parent);
         let at = at.unwrap_or(p.children.len()).min(p.children.len());
@@ -571,6 +777,7 @@ impl Doc {
             color: n.color,
             fields: n.fields.clone(),
             ai: n.ai,
+            refs: n.refs.clone(),
             children: n.children.iter().map(|c| self.to_file_node(*c)).collect(),
         }
     }
@@ -607,6 +814,7 @@ impl Doc {
             n.color = f.color;
             n.fields = f.fields.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
             n.ai = f.ai;
+            n.refs = f.refs.iter().filter(|r| !r.to.trim().is_empty()).cloned().collect();
         }
         let kids: Vec<NodeId> = f.children.iter().map(|c| self.load_node(c, Some(id))).collect();
         self.get_mut(id).children = kids;
@@ -681,6 +889,8 @@ struct FileNode {
     fields: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "is_false")]
     ai: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<Ref>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<FileNode>,
 }
@@ -767,6 +977,34 @@ mod tests {
         let e = Doc::from_json(&json).unwrap();
         assert_eq!(e.to_json(), json);
         assert!(!json.contains("\"folded\": false"), "defaults are omitted");
+    }
+
+    #[test]
+    fn refs_roundtrip_and_resolve() {
+        let mut d = Doc::new("r");
+        let r = d.root;
+        assert!(d.toggle_ref(r, Ref { to: "../other/b.mind#n1".into(), label: "B node".into() }));
+        assert!(d.toggle_ref(r, Ref { to: "spec.pdf".into(), label: String::new() }));
+        assert!(d.toggle_ref(r, Ref { to: "https://example.com/x".into(), label: String::new() }));
+        let e = Doc::from_json(&d.to_json()).unwrap();
+        assert_eq!(e.get(e.root).refs, d.get(r).refs);
+        assert!(!d.toggle_ref(r, Ref { to: "spec.pdf".into(), label: "x".into() }), "same target removes");
+        assert_eq!(d.get(r).refs.len(), 2);
+
+        let map = Path::new("/maps/work/a.mind");
+        let refs = &e.get(e.root).refs;
+        assert_eq!(refs[0].target(Some(map)), RefTarget::Map(PathBuf::from("/maps/other/b.mind"), Some("n1".into())));
+        assert_eq!(refs[1].target(Some(map)), RefTarget::File(PathBuf::from("/maps/work/spec.pdf")));
+        assert_eq!(refs[2].target(Some(map)), RefTarget::Url("https://example.com/x".into()));
+        assert_eq!(Ref { to: "b.mind".into(), label: String::new() }.target(Some(map)), RefTarget::Map(PathBuf::from("/maps/work/b.mind"), None));
+        // A # in an ordinary file name is part of the name.
+        assert_eq!(Ref { to: "notes#1.txt".into(), label: String::new() }.target(Some(map)), RefTarget::File(PathBuf::from("/maps/work/notes#1.txt")));
+
+        assert_eq!(ref_path(Some(map), Path::new("/maps/work/b.mind")), "b.mind");
+        assert_eq!(ref_path(Some(map), Path::new("/maps/other/x/c.mind")), "../other/x/c.mind");
+        assert_eq!(ref_path(Some(map), Path::new("/elsewhere/c.mind")), "/elsewhere/c.mind");
+        assert_eq!(ref_path(None, Path::new("/maps/b.mind")), "/maps/b.mind");
+        assert!(is_url("https://x.io") && is_url("mailto:a@b.c") && !is_url("notes.md") && !is_url("://x"));
     }
 
     #[test]

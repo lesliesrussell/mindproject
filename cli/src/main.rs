@@ -13,7 +13,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use doc::{Doc, LayoutKind, NodeId, Subtree};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const HELP: &str = "\
 mindctl — read and edit .mind maps as compact text
@@ -32,6 +32,13 @@ mindctl — read and edit .mind maps as compact text
   mindctl FILE mv ID PARENT [--at I]
   mindctl FILE rm ID...
   mindctl FILE link A B           add the link between A and B, or remove it if present
+  mindctl FILE ref ID TARGET [-l LABEL]
+                                  link ID out of the map, or remove that link: TARGET is
+                                  other.mind#ID (a node there), other.mind, any file, or
+                                  a URL. Paths are from the current directory and are
+                                  stored relative to FILE
+  mindctl FILE backlinks [ID]     what links into FILE (or to node ID) from maps in its
+                                  folder tree: `<- other.mind#uid text [-> target]`
   mindctl FILE layout [KIND]      show or set the map type
   mindctl FILE cols [A,B,...]     set tree-table columns (no value clears them)
   mindctl FILE new ROOT [--layout KIND]
@@ -41,8 +48,9 @@ mindctl — read and edit .mind maps as compact text
 Outline format (show prints it, paste reads it):
   ID text {field=value; field=value} …N
     | note line
+    -> other.mind#uid (label)
   Two spaces per level. `…N` means N descendants hidden by -d. `~ A B` lines are
-  links. `@` is the header (layout, columns). paste takes the same lines without ids.
+  links. `->` lines are links out of the map (refs). `@` is the header (layout, columns). paste takes the same lines without ids.
 
 IDs: the short id shown, any unique prefix of it, `root`, the exact text of a
 node (case-insensitive), or `$` for the last node added in this call.
@@ -99,7 +107,8 @@ fn run() -> Result<()> {
     }
 
     let doc = Doc::load(path)?;
-    let mut cx = Ctx { doc, changed: false, last: None, out: String::new() };
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+    let mut cx = Ctx { doc, changed: false, last: None, out: String::new(), path: Some(abs) };
     if rest.is_empty() || rest[0].starts_with('-') {
         // `mindctl FILE` and `mindctl FILE -d 2` are shorthand for show.
         let words: Vec<String> = std::iter::once("show".to_string()).chain(rest.iter().cloned()).collect();
@@ -210,6 +219,8 @@ struct Ctx {
     /// The last node created in this call, `$` in ids.
     last: Option<NodeId>,
     out: String,
+    /// The map's file (absolute), for refs relative to it.
+    path: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -355,6 +366,49 @@ impl Ctx {
                 self.out.push_str(if added { "linked\n" } else { "unlinked\n" });
                 self.changed = true;
             }
+            "ref" | "r" => {
+                let o = Opts::parse(args, &["-l"])?;
+                o.check(&["-l"])?;
+                let id = self.resolve(o.pos(0, "ID")?)?;
+                let target = o.text(1);
+                if target.trim().is_empty() {
+                    bail!("missing TARGET");
+                }
+                let (to, label) = self.ref_for(target.trim())?;
+                let label = o.val("-l").map(str::to_string).unwrap_or(label);
+                let added = self.doc.toggle_ref(id, doc::Ref { to, label });
+                self.out.push_str(if added { "linked\n" } else { "unlinked\n" });
+                self.changed = true;
+            }
+            "backlinks" | "bl" => {
+                let o = Opts::parse(args, &[])?;
+                o.check(&[])?;
+                let Some(here) = self.path.clone() else { bail!("backlinks needs the map's file") };
+                let only = o.pos.first().map(|s| self.resolve(s)).transpose()?;
+                let (maps, _) = doc::nearby(&here);
+                let mut found = doc::backlinks_from(&maps, &here);
+                found.extend(doc::backlinks_in(&self.doc, &here, &here));
+                let ids = short_ids(&self.doc);
+                let by_uid: HashMap<&str, NodeId> = self.doc.preorder().into_iter().map(|id| (self.doc.get(id).uid.as_str(), id)).collect();
+                for b in found {
+                    let target = b.to.as_deref().and_then(|u| by_uid.get(u).copied());
+                    let wanted = match only {
+                        Some(n) => target == Some(n) || (n == self.doc.root && b.to.is_none()),
+                        None => true,
+                    };
+                    if !wanted {
+                        continue;
+                    }
+                    let from = if b.map == here { format!("#{}", b.uid) } else { format!("{}#{}", doc::ref_path(Some(&here), &b.map), b.uid) };
+                    let to = match (only, target, &b.to) {
+                        (Some(_), _, _) => String::new(),
+                        (None, Some(t), _) => format!(" -> {}", ids[&t]),
+                        (None, None, Some(u)) => format!(" -> {u} (not in this map)"),
+                        (None, None, None) => " -> (the map)".to_string(),
+                    };
+                    self.out.push_str(&format!("<- {from} {}{to}\n", b.text));
+                }
+            }
             "layout" => {
                 let o = Opts::parse(args, &[])?;
                 if o.pos.is_empty() {
@@ -412,6 +466,36 @@ impl Ctx {
             self.doc.set_field(id, k, v);
         }
         Ok(())
+    }
+
+    /// A ref (as stored) and its label for TARGET as typed: a URL, or a
+    /// path from the current directory, with `#ID` to name a node of a map.
+    fn ref_for(&self, t: &str) -> Result<(String, String)> {
+        if doc::is_url(t) {
+            return Ok((t.to_string(), String::new()));
+        }
+        let (p, frag) = match t.rsplit_once('#') {
+            Some((p, f)) if p.ends_with(".mind") => (p, Some(f)),
+            _ => (t, None),
+        };
+        let abs = doc::resolve_ref_path(None, p);
+        let abs = if abs.is_absolute() { abs } else { std::env::current_dir()?.join(abs) };
+        if !abs.exists() {
+            bail!("{p} does not exist");
+        }
+        let to = doc::ref_path(self.path.as_deref(), &abs);
+        let name = abs.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        if !p.ends_with(".mind") {
+            return Ok((to, name));
+        }
+        let other = Ctx { doc: Doc::load(&abs)?, changed: false, last: None, out: String::new(), path: Some(abs.clone()) };
+        let node = match frag.filter(|f| !f.is_empty()) {
+            Some(f) => other.resolve(f).with_context(|| format!("in {p}"))?,
+            None => other.doc.root,
+        };
+        let n = other.doc.get(node);
+        let to = if frag.is_some() { format!("{to}#{}", n.uid) } else { to };
+        Ok((to, n.text.lines().next().unwrap_or("").to_string()))
     }
 
     fn resolve(&self, s: &str) -> Result<NodeId> {
@@ -488,6 +572,10 @@ impl Ctx {
                 for l in n.note.lines() {
                     self.out.push_str(&format!("{pad}  | {l}\n"));
                 }
+            }
+            for r in &n.refs {
+                let label = if r.label.is_empty() { String::new() } else { format!(" ({})", r.label) };
+                self.out.push_str(&format!("{pad}  -> {}{label}\n", r.to));
             }
             if !cut {
                 for c in n.children.iter().rev() {
@@ -575,6 +663,16 @@ fn parse_outline(s: &str) -> Result<Vec<Subtree>> {
             continue;
         }
         let indent = raw.len() - raw.trim_start().len();
+        if let Some(r) = body.strip_prefix("-> ") {
+            let (_, top) = stack.last_mut().ok_or_else(|| anyhow!("line {}: a -> line needs a node above it", n + 1))?;
+            let r = r.trim();
+            let (to, label) = match r.strip_suffix(')').and_then(|x| x.split_once(" (")) {
+                Some((to, label)) => (to.trim(), label),
+                None => (r, ""),
+            };
+            top.refs.push(doc::Ref { to: to.to_string(), label: label.to_string() });
+            continue;
+        }
         if let Some(note) = body.strip_prefix('|') {
             let note = note.strip_prefix(' ').unwrap_or(note);
             let (_, top) = stack.last_mut().ok_or_else(|| anyhow!("line {}: a note line needs a node above it", n + 1))?;
@@ -586,7 +684,7 @@ fn parse_outline(s: &str) -> Result<Vec<Subtree>> {
         }
         let body = body.strip_prefix("- ").or_else(|| body.strip_prefix("* ")).unwrap_or(body);
         let (text, fields) = split_fields(body);
-        let node = Subtree { text: text.replace("\\n", "\n"), note: String::new(), fields, folded: false, color: None, children: vec![] };
+        let node = Subtree { text: text.replace("\\n", "\n"), note: String::new(), fields, folded: false, color: None, refs: vec![], children: vec![] };
         while stack.last().map(|(i, _)| *i >= indent).unwrap_or(false) {
             let (_, done) = stack.pop().unwrap();
             attach(&mut stack, &mut roots, done);
@@ -676,10 +774,63 @@ mod cli_tests {
         let a = d.add_child(d.root, "Alpha");
         d.add_child(a, "Child");
         d.add_child(d.root, "Beta");
-        Ctx { doc: d, changed: false, last: None, out: String::new() }
+        Ctx { doc: d, changed: false, last: None, out: String::new(), path: None }
     }
     fn run(cx: &mut Ctx, line: &str) -> Result<()> {
         cx.exec(&split_words(line)?, true)
+    }
+
+    #[test]
+    fn backlinks_into_a_map() {
+        let dir = std::env::temp_dir().join(format!("mindctl-bl-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut a = Doc::new("A");
+        let goal = a.add_child(a.root, "Goal");
+        let a_path = dir.join("a.mind");
+        a.save(&a_path).unwrap();
+        let mut b = Doc::new("B");
+        let x = b.add_child(b.root, "Points at goal");
+        b.get_mut(x).refs.push(doc::Ref { to: format!("../a.mind#{}", a.get(goal).uid), label: "Goal".into() });
+        let y = b.add_child(b.root, "Points at the map");
+        b.get_mut(y).refs.push(doc::Ref { to: "../a.mind".into(), label: String::new() });
+        b.save(&dir.join("sub/b.mind")).unwrap();
+        let mut cx = Ctx { doc: Doc::load(&a_path).unwrap(), changed: false, last: None, out: String::new(), path: Some(a_path) };
+        run(&mut cx, "backlinks Goal").unwrap();
+        assert_eq!(cx.out.trim(), format!("<- sub/b.mind#{} Points at goal", b.get(x).uid));
+        cx.out.clear();
+        run(&mut cx, "backlinks").unwrap();
+        assert_eq!(cx.out.lines().count(), 2, "{}", cx.out);
+        assert!(cx.out.contains("Points at the map -> (the map)"));
+    }
+
+    #[test]
+    fn refs_out_of_the_map() {
+        let dir = std::env::temp_dir().join(format!("mindctl-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut other = Doc::new("Other");
+        let t = other.add_child(other.root, "Target");
+        other.save(&dir.join("sub/b.mind")).unwrap();
+        std::fs::write(dir.join("spec.pdf"), "x").unwrap();
+        let mut cx = ctx();
+        cx.path = Some(dir.join("a.mind"));
+        let b = dir.join("sub/b.mind");
+        run(&mut cx, &format!("ref Alpha {}#Target", b.display())).unwrap();
+        run(&mut cx, &format!("ref Alpha {}", dir.join("spec.pdf").display())).unwrap();
+        run(&mut cx, "ref Beta https://example.com -l Example").unwrap();
+        let a = cx.resolve("Alpha").unwrap();
+        let uid = other.get(t).uid.clone();
+        assert_eq!(cx.doc.get(a).refs, vec![doc::Ref { to: format!("sub/b.mind#{uid}"), label: "Target".into() }, doc::Ref { to: "spec.pdf".into(), label: "spec.pdf".into() }]);
+        assert!(run(&mut cx, "ref Alpha nope.txt").is_err());
+        // Shown as -> lines, and paste reads them back.
+        cx.out.clear();
+        run(&mut cx, "show").unwrap();
+        assert!(cx.out.contains(&format!("  -> sub/b.mind#{uid} (Target)")), "{}", cx.out);
+        assert!(cx.out.contains("-> https://example.com (Example)"));
+        let t = parse_outline("Node\n  -> x.mind#ab (Some (nested) label)\n  -> https://y.io\n").unwrap();
+        assert_eq!(t[0].refs, vec![doc::Ref { to: "x.mind#ab".into(), label: "Some (nested) label".into() }, doc::Ref { to: "https://y.io".into(), label: String::new() }]);
+        // Again removes.
+        run(&mut cx, &format!("ref Alpha {}", dir.join("spec.pdf").display())).unwrap();
+        assert_eq!(cx.doc.get(a).refs.len(), 1);
     }
 
     #[test]

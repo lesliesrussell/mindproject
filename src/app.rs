@@ -1,7 +1,7 @@
 //! Application state and behaviour, independent of the UI toolkit. The GPUI
 //! view feeds it key tokens and timer ticks and renders what it holds.
 
-use crate::doc::{self, Doc, LayoutKind, NodeId, Subtree};
+use crate::doc::{self, Doc, LayoutKind, NodeId, Ref, RefTarget, Subtree};
 use crate::keys::{self, Action, EditOutcome, ExportFormat, PaletteKind, Resolve, Resolver, TextEdit};
 use crate::layout::{self, Dir, Flow, Layout, Measure, Side};
 use crate::search::{self, NodeHit};
@@ -41,7 +41,44 @@ pub enum Row {
     Theme(usize, Vec<usize>),
     /// A bundled example: file, marks on its title, title, map type name.
     Example(PathBuf, Vec<usize>, String, &'static str),
+    /// Something outside this map (a node in another map, a file, a URL),
+    /// with marks on its label.
+    Ext(ExtTarget, Vec<usize>),
 }
+
+/// Something outside the current map that `Space L` can link a node to,
+/// or that `g f` follows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtTarget {
+    /// The ref as stored (`../b.mind#uid`, `spec.pdf`, a URL).
+    pub to: String,
+    pub label: String,
+    /// Where it is, for the palette: the map or folder, or "web".
+    pub place: String,
+    pub kind: ExtKind,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExtKind {
+    MapNode,
+    File,
+    Url,
+    /// A node (here or in another map) that links to the selected one.
+    Backlink,
+}
+
+impl ExtTarget {
+    pub fn from_ref(r: &Ref, map: Option<&Path>) -> Self {
+        let (kind, place) = match r.target(map) {
+            RefTarget::Url(_) => (ExtKind::Url, "web".to_string()),
+            RefTarget::Map(..) => (ExtKind::MapNode, r.to.split('#').next().unwrap_or("").to_string()),
+            RefTarget::File(_) => (ExtKind::File, r.to.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| ".".into())),
+        };
+        let label = if r.label.is_empty() { r.to.clone() } else { r.label.clone() };
+        ExtTarget { to: r.to.clone(), label, place, kind }
+    }
+}
+
 
 pub struct Palette {
     pub kind: PaletteKind,
@@ -54,6 +91,8 @@ pub struct Palette {
     folds: Vec<(NodeId, bool)>,
     /// Tab completion in progress, vim style.
     pub wild: Option<Wild>,
+    /// Outside targets, gathered when a link palette opens.
+    pub ext: Vec<ExtTarget>,
 }
 
 /// Vim-style completion: Tab puts the next candidate in the input, Shift+Tab
@@ -142,6 +181,13 @@ pub struct App {
     pub theme_changed: bool,
     /// Ask the view to open another window, optionally with a file.
     pub new_window: Option<Option<PathBuf>>,
+    /// Where `g f` came from, for `Ctrl-O`: map (None: never saved) and node id.
+    jumps: Vec<(Option<PathBuf>, String)>,
+    /// Links into this map from other maps, found when it opened.
+    backlinks: Vec<doc::Backlink>,
+    /// Files and URLs handed to the system to open (tests read this; the
+    /// real opening is skipped under test).
+    pub opened: Vec<String>,
     pub visual_job: Option<VisualJob>,
     config_dir: Option<PathBuf>,
     /// Bundled examples (None when the app has none, e.g. a bare binary).
@@ -340,6 +386,7 @@ fn row_text(doc: &Doc, r: &Row) -> Option<String> {
             }
         }
         Row::Example(_, _, title, _) => title.clone(),
+        Row::Ext(t, _) => t.label.clone(),
     })
 }
 
@@ -494,6 +541,9 @@ impl App {
             quit_app: false,
             theme_changed: false,
             new_window: None,
+            jumps: vec![],
+            backlinks: vec![],
+            opened: vec![],
             visual_job: None,
             config_dir,
             examples: examples_dir(),
@@ -1168,6 +1218,9 @@ impl App {
                 self.open_palette(PaletteKind::NewMap);
             }
             Action::NewWindow(p) => self.new_window = Some(p.map(|p| expand_path(&p))),
+            Action::FollowLink => self.follow_link(),
+            Action::GoBacklink => self.go_backlink(),
+            Action::JumpBack => self.jump_back(),
             Action::QuitApp => self.quit_app = true,
             Action::ToggleOutline => {
                 self.outline = !self.outline;
@@ -1537,6 +1590,7 @@ impl App {
                 self.zoom = 1.0;
                 self.fit_pending = true;
                 self.push_recent(p);
+                self.scan_backlinks();
             }
             Err(e) => {
                 self.banner = Some(format!("Could not open {}: {e}. The file was not changed.", display_path(p)));
@@ -1585,6 +1639,7 @@ impl App {
         }
         let old = self.path.replace(p.clone());
         if self.save() {
+            self.scan_backlinks();
             self.info(format!("Saved to {}", display_path(&p)));
         } else {
             self.path = old;
@@ -1774,6 +1829,209 @@ impl App {
         }
     }
 
+    // ---- links out ---------------------------------------------------------
+
+    /// Nodes of other maps (this map's folder tree, then recent maps) and
+    /// other files in the folder tree, for `Space L`.
+    fn link_targets(&self) -> Vec<ExtTarget> {
+        let here = self.path.as_deref();
+        let (mut maps, files) = here.map(doc::nearby).unwrap_or_default();
+        for r in &self.recent {
+            if !maps.contains(r) && r.is_file() {
+                maps.push(r.clone());
+            }
+        }
+        maps.retain(|m| Some(m.as_path()) != here);
+        let mut out = vec![];
+        for m in maps.iter().take(100) {
+            let Ok(d) = Doc::load(m) else { continue };
+            let rel = doc::ref_path(here, m);
+            for id in d.preorder().into_iter().take(2000) {
+                let n = d.get(id);
+                let label = n.text.lines().next().unwrap_or("").trim().to_string();
+                let label = if label.is_empty() { "Untitled".to_string() } else { label };
+                out.push(ExtTarget { to: format!("{rel}#{}", n.uid), label, place: rel.clone(), kind: ExtKind::MapNode });
+            }
+        }
+        for f in files {
+            let r = Ref { to: doc::ref_path(here, &f), label: f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() };
+            out.push(ExtTarget::from_ref(&r, here));
+        }
+        out
+    }
+
+    /// Look through nearby and recent maps for links into this one.
+    fn scan_backlinks(&mut self) {
+        self.backlinks.clear();
+        let Some(here) = self.path.clone() else { return };
+        let (mut maps, _) = doc::nearby(&here);
+        for r in &self.recent {
+            if !maps.contains(r) && r.is_file() {
+                maps.push(r.clone());
+            }
+        }
+        self.backlinks = doc::backlinks_from(&maps, &here);
+    }
+
+    /// What links to `id`: nodes in other maps, and in this map by a ref
+    /// (in-map links are drawn, so they are not repeated here). The root
+    /// also gets links to the map as a whole.
+    pub fn backlinks_of(&self, id: NodeId) -> Vec<ExtTarget> {
+        let Some(here) = self.path.as_deref() else { return vec![] };
+        let uid = &self.doc.get(id).uid;
+        let is_root = id == self.doc.root;
+        let mut own = doc::backlinks_in(&self.doc, here, here);
+        own.retain(|b| self.find_uid(&b.uid).is_some_and(|n| n != id));
+        own.iter()
+            .chain(self.backlinks.iter())
+            .filter(|b| b.to.as_deref() == Some(uid.as_str()) || (is_root && b.to.is_none()))
+            .map(|b| {
+                let rel = doc::ref_path(Some(here), &b.map);
+                let place = if b.map == here { "this map".to_string() } else { rel.clone() };
+                let label = if b.text.trim().is_empty() { "Untitled".to_string() } else { b.text.clone() };
+                ExtTarget { to: format!("{rel}#{}", b.uid), label, place, kind: ExtKind::Backlink }
+            })
+            .collect()
+    }
+
+    /// `g b`: go to a node that links here (pick one when there are several).
+    fn go_backlink(&mut self) {
+        let list = self.backlinks_of(self.selected);
+        match list.len() {
+            0 => self.info("Nothing links here. (Backlinks come from maps in this folder and recent maps.)"),
+            1 => self.follow_ref(&Ref { to: list[0].to.clone(), label: list[0].label.clone() }),
+            _ => self.open_palette(PaletteKind::LinkedFrom),
+        }
+    }
+
+    fn find_uid(&self, uid: &str) -> Option<NodeId> {
+        self.doc.preorder().into_iter().find(|n| self.doc.get(*n).uid == uid)
+    }
+
+    fn push_jump(&mut self) {
+        self.jumps.push((self.path.clone(), self.doc.get(self.selected).uid.clone()));
+        if self.jumps.len() > 100 {
+            self.jumps.remove(0);
+        }
+    }
+
+    fn jump_to_node(&mut self, id: NodeId) {
+        self.push_jump();
+        self.reveal(id);
+        self.select(id);
+    }
+
+    /// `g f`: follow the selected node's link. With several, pick one.
+    fn follow_link(&mut self) {
+        let id = self.selected;
+        let local: Vec<NodeId> = self.doc.links.iter().filter_map(|l| if l.from == id { Some(l.to) } else if l.to == id { Some(l.from) } else { None }).collect();
+        let refs = self.doc.get(id).refs.clone();
+        match (local.len(), refs.len()) {
+            (0, 0) => self.info("This node has no links. Space L adds one."),
+            (1, 0) => self.jump_to_node(local[0]),
+            (0, 1) => self.follow_ref(&refs[0]),
+            _ => self.open_palette(PaletteKind::Follow),
+        }
+    }
+
+    /// Follow one link (a click in the note panel).
+    pub fn follow_ref_pub(&mut self, r: &Ref) {
+        self.follow_ref(r);
+    }
+
+    fn follow_ref(&mut self, r: &Ref) {
+        match r.target(self.path.as_deref()) {
+            RefTarget::Url(u) => self.open_external(&u),
+            RefTarget::File(p) => {
+                if p.exists() {
+                    self.open_external(&p.to_string_lossy());
+                } else {
+                    self.error(format!("{} is not there any more.", display_path(&p)));
+                }
+            }
+            RefTarget::Map(p, uid) => {
+                if self.path.as_deref() == Some(p.as_path()) {
+                    match uid.as_deref().and_then(|u| self.find_uid(u)) {
+                        Some(n) => self.jump_to_node(n),
+                        None => self.error("That node is no longer in this map."),
+                    }
+                    return;
+                }
+                if !p.is_file() {
+                    self.error(format!("{} is not there any more.", display_path(&p)));
+                    return;
+                }
+                if !self.can_leave() {
+                    return;
+                }
+                let back = (self.path.clone(), self.doc.get(self.selected).uid.clone());
+                self.open(&p);
+                if self.path.as_deref() != Some(p.as_path()) {
+                    return;
+                }
+                self.jumps.push(back);
+                let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                match uid.as_deref().map(|u| self.find_uid(u)) {
+                    Some(Some(n)) => {
+                        self.reveal(n);
+                        self.select(n);
+                        // Land on the node at 100% rather than fitting the whole map.
+                        self.fit_pending = false;
+                        self.info(format!("In {name}. Ctrl-O goes back."));
+                    }
+                    Some(None) => self.info(format!("That node is no longer in {name}; showing the map. Ctrl-O goes back.")),
+                    None => self.info(format!("In {name}. Ctrl-O goes back.")),
+                }
+            }
+        }
+    }
+
+    /// `Ctrl-O`: back to where the last `g f` started.
+    fn jump_back(&mut self) {
+        let Some((path, uid)) = self.jumps.pop() else {
+            self.info("Nothing to go back to.");
+            return;
+        };
+        if path != self.path {
+            let Some(p) = path.clone().filter(|p| p.is_file()) else {
+                self.error("The map you came from is not there any more.");
+                return;
+            };
+            if !self.can_leave() {
+                self.jumps.push((path, uid));
+                return;
+            }
+            self.open(&p);
+            if self.path.as_ref() != Some(&p) {
+                return;
+            }
+            self.fit_pending = false;
+        }
+        if let Some(n) = self.find_uid(&uid) {
+            self.reveal(n);
+            self.select(n);
+        }
+    }
+
+    /// Hand a file or URL to the system (Finder's default app, the browser).
+    fn open_external(&mut self, what: &str) {
+        self.opened.push(what.to_string());
+        if cfg!(test) {
+            return;
+        }
+        let spawned = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(what).spawn()
+        } else if cfg!(target_os = "windows") {
+            std::process::Command::new("cmd").args(["/C", "start", ""]).arg(what).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(what).spawn()
+        };
+        match spawned {
+            Ok(_) => self.info(format!("Opened {what}")),
+            Err(e) => self.error(format!("Could not open {what}: {e}")),
+        }
+    }
+
     // ---- palette -----------------------------------------------------------
 
     pub fn open_palette(&mut self, kind: PaletteKind) {
@@ -1793,7 +2051,9 @@ impl App {
         if self.mode == Mode::Insert {
             self.commit_edit();
         }
+        let ext = if kind == PaletteKind::LinkTo { self.link_targets() } else { vec![] };
         self.palette = Some(Palette {
+            ext,
             kind,
             input: TextEdit::new(&prefill, true, false),
             rows: vec![],
@@ -1809,6 +2069,10 @@ impl App {
     }
 
     fn refresh_palette(&mut self) {
+        let backs = match self.palette.as_ref() {
+            Some(p) if p.kind == PaletteKind::LinkedFrom => self.backlinks_of(p.origin),
+            _ => vec![],
+        };
         let Some(pal) = self.palette.as_mut() else { return };
         let q = pal.input.text.clone();
         let mut rows = vec![];
@@ -1902,7 +2166,50 @@ impl App {
                 } else {
                     search::find_nodes(&self.doc, &q, 200)
                 };
+                // A URL or the path of an existing file, typed in, comes first.
+                let typed = q.trim();
+                if doc::is_url(typed) {
+                    rows.push(Row::Ext(ExtTarget { to: typed.to_string(), label: typed.to_string(), place: "web".into(), kind: ExtKind::Url }, vec![]));
+                } else if typed.starts_with(['/', '~', '.']) {
+                    let p = expand_path(typed);
+                    if p.is_file() {
+                        let to = doc::ref_path(self.path.as_deref(), &p);
+                        let r = Ref { to, label: p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default() };
+                        rows.push(Row::Ext(ExtTarget::from_ref(&r, self.path.as_deref()), vec![]));
+                    }
+                }
                 rows.extend(hits.into_iter().filter(|h| h.id != pal.origin).map(Row::Node));
+                let mut found: Vec<(i32, Row)> = vec![];
+                for t in &pal.ext {
+                    if let Some(f) = search::fuzzy(&q, &format!("{} {}", t.label, t.place)) {
+                        let n = t.label.chars().count();
+                        found.push((f.score, Row::Ext(t.clone(), f.indices.into_iter().filter(|i| *i < n).collect())));
+                    }
+                }
+                // Best matches first, other maps before files; stable within a kind.
+                found.sort_by_key(|(score, r)| (matches!(r, Row::Ext(t, _) if t.kind == ExtKind::File), -score));
+                rows.extend(found.into_iter().take(300).map(|(_, r)| r));
+            }
+            PaletteKind::LinkedFrom => {
+                for t in backs {
+                    if let Some(f) = search::fuzzy(&q, &t.label) {
+                        rows.push(Row::Ext(t, f.indices));
+                    }
+                }
+            }
+            PaletteKind::Follow => {
+                let id = pal.origin;
+                for other in self.doc.links.iter().filter_map(|l| if l.from == id { Some(l.to) } else if l.to == id { Some(l.from) } else { None }) {
+                    if search::fuzzy(&q, &self.doc.get(other).text).is_some() {
+                        rows.push(Row::Node(NodeHit { id: other, score: 0, title_marks: vec![], snippet: None }));
+                    }
+                }
+                for r in &self.doc.get(id).refs {
+                    let t = ExtTarget::from_ref(r, self.path.as_deref());
+                    if let Some(f) = search::fuzzy(&q, &t.label) {
+                        rows.push(Row::Ext(t, f.indices));
+                    }
+                }
             }
             PaletteKind::FindNode | PaletteKind::MoveTo => {
                 let hits = if q.trim().is_empty() {
@@ -2201,6 +2508,30 @@ impl App {
                 self.close_palette(false);
                 self.start_from_template(&TEMPLATES[i]);
             }
+            Some(Row::Ext(t, _)) => {
+                if matches!(kind, PaletteKind::Follow | PaletteKind::LinkedFrom) {
+                    self.close_palette(false);
+                    self.follow_ref(&Ref { to: t.to, label: t.label });
+                    return;
+                }
+                self.close_palette(true);
+                self.checkpoint();
+                let where_ = match t.kind {
+                    ExtKind::MapNode => format!(" in {}", t.place),
+                    _ => String::new(),
+                };
+                let added = self.doc.toggle_ref(origin, Ref { to: t.to, label: t.label.clone() });
+                self.touched();
+                self.info(if added {
+                    format!("Linked to \"{}\"{where_}. g f follows it; Space L and the same target removes it.", t.label)
+                } else {
+                    format!("Removed the link to \"{}\".", t.label)
+                });
+            }
+            Some(Row::Node(h)) if kind == PaletteKind::Follow => {
+                self.close_palette(false);
+                self.jump_to_node(h.id);
+            }
             Some(Row::Node(h)) if kind == PaletteKind::LinkTo => {
                 self.close_palette(true);
                 self.checkpoint();
@@ -2482,6 +2813,121 @@ mod tests {
         k(&mut a, "enter");
         assert_eq!(a.doc.get(a.selected).text, "Autosave");
         assert_eq!(a.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn backlinks_from_other_maps() {
+        let d = tmpdir();
+        std::fs::write(d.join("a.mind"), r#"{"format":"mindproject/1","root":{"id":"a0","text":"Alpha","children":[{"id":"a1","text":"Goal"},{"id":"a2","text":"Also here","refs":[{"to":"a.mind#a1"}]}]}}"#).unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(
+            d.join("sub/b.mind"),
+            r#"{"format":"mindproject/1","root":{"id":"b0","text":"Beta","children":[{"id":"b1","text":"Why it matters","refs":[{"to":"../a.mind#a1","label":"Goal"}]},{"id":"b2","text":"See Alpha","refs":[{"to":"../a.mind"}]}]}}"#,
+        )
+        .unwrap();
+        let mut a = App::new(None);
+        a.open(&d.join("a.mind"));
+        let goal = a.find_uid("a1").unwrap();
+        let back = a.backlinks_of(goal);
+        let labels: Vec<(&str, &str)> = back.iter().map(|t| (t.label.as_str(), t.place.as_str())).collect();
+        assert_eq!(labels, vec![("Also here", "this map"), ("Why it matters", "sub/b.mind")]);
+        // A link to the map as a whole is a backlink of its root.
+        assert_eq!(a.backlinks_of(a.doc.root).iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), vec!["See Alpha"]);
+        assert!(a.backlinks_of(a.find_uid("a2").unwrap()).is_empty());
+
+        // g b with two backlinks asks which; picking the other map goes there.
+        a.select(goal);
+        k(&mut a, "g b");
+        assert_eq!(a.palette.as_ref().map(|p| p.kind), Some(PaletteKind::LinkedFrom));
+        k(&mut a, "down enter");
+        assert_eq!(a.path.as_deref(), Some(d.join("sub/b.mind").as_path()));
+        assert_eq!(a.doc.get(a.selected).uid, "b1");
+        k(&mut a, "ctrl-o");
+        assert_eq!(a.selected, a.find_uid("a1").unwrap());
+        // With one backlink, g b goes straight there.
+        a.select(a.doc.root);
+        k(&mut a, "g b");
+        assert_eq!(a.doc.get(a.selected).uid, "b2");
+        // And from b, linking back to a shows up in a's backlinks once a reopens.
+        k(&mut a, "space L");
+        typ(&mut a, "also here");
+        k(&mut a, "enter");
+        k(&mut a, "ctrl-o");
+        let n = a.find_uid("a2").unwrap();
+        assert_eq!(a.backlinks_of(n).iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), vec!["See Alpha"]);
+    }
+
+    #[test]
+    fn links_to_other_maps_files_and_urls() {
+        let d = tmpdir();
+        let map = |root: (&str, &str), kid: (&str, &str)| {
+            format!(r#"{{"format":"mindproject/1","root":{{"id":"{}","text":"{}","children":[{{"id":"{}","text":"{}"}}]}}}}"#, root.0, root.1, kid.0, kid.1)
+        };
+        std::fs::write(d.join("a.mind"), map(("a0", "Alpha"), ("a1", "Here"))).unwrap();
+        std::fs::write(d.join("b.mind"), map(("b0", "Beta"), ("bt", "Target node"))).unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/c.mind"), map(("c0", "Gamma"), ("c1", "Deep idea"))).unwrap();
+        std::fs::write(d.join("spec.txt"), "a spec").unwrap();
+        let mut a = App::new(None);
+        a.open(&d.join("a.mind"));
+        let here = a.find_uid("a1").unwrap();
+        a.select(here);
+
+        // Space L lists nodes of other maps in the folder tree, and files.
+        k(&mut a, "space L");
+        typ(&mut a, "target");
+        let first = a.palette.as_ref().unwrap().rows.first().cloned();
+        assert!(matches!(&first, Some(Row::Ext(t, _)) if t.label == "Target node" && t.to == "b.mind#bt" && t.kind == ExtKind::MapNode), "{first:?}");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.get(here).refs, vec![Ref { to: "b.mind#bt".into(), label: "Target node".into() }]);
+        k(&mut a, "space L");
+        typ(&mut a, "deep");
+        assert!(a.palette.as_ref().unwrap().rows.iter().any(|r| matches!(r, Row::Ext(t, _) if t.to == "sub/c.mind#c1")));
+        k(&mut a, "escape");
+
+        // g f follows into the other map (saving this one); Ctrl-O comes back.
+        k(&mut a, "g f");
+        assert_eq!(a.path.as_deref(), Some(d.join("b.mind").as_path()));
+        assert_eq!(a.doc.get(a.selected).uid, "bt");
+        assert!(Doc::load(&d.join("a.mind")).unwrap().preorder().len() == 2, "a.mind was saved");
+        k(&mut a, "ctrl-o");
+        assert_eq!(a.path.as_deref(), Some(d.join("a.mind").as_path()));
+        assert_eq!(a.selected, a.find_uid("a1").unwrap());
+        let here = a.selected;
+        assert_eq!(a.doc.get(here).refs.len(), 1, "the link was saved with the map");
+
+        // A typed URL and a file; with several links g f asks which.
+        k(&mut a, "space L");
+        typ(&mut a, "https://example.com/x");
+        k(&mut a, "enter");
+        k(&mut a, "space L");
+        typ(&mut a, "spec");
+        assert!(matches!(a.palette.as_ref().unwrap().rows.first(), Some(Row::Ext(t, _)) if t.kind == ExtKind::File && t.to == "spec.txt"));
+        k(&mut a, "enter");
+        assert_eq!(a.doc.get(here).refs.len(), 3);
+        k(&mut a, "g f");
+        assert_eq!(a.palette.as_ref().map(|p| p.kind), Some(PaletteKind::Follow));
+        assert_eq!(a.palette.as_ref().unwrap().rows.len(), 3);
+        k(&mut a, "down enter");
+        assert_eq!(a.opened, vec!["https://example.com/x".to_string()]);
+        a.follow_ref(&Ref { to: "spec.txt".into(), label: String::new() });
+        assert_eq!(a.opened.last().map(|s| s.ends_with("spec.txt")), Some(true));
+        a.follow_ref(&Ref { to: "gone.pdf".into(), label: String::new() });
+        assert_eq!(a.opened.len(), 2, "a missing file is not opened");
+
+        // The same target again removes the link; undo brings it back.
+        k(&mut a, "space L");
+        typ(&mut a, "target");
+        k(&mut a, "enter");
+        assert_eq!(a.doc.get(here).refs.len(), 2);
+        k(&mut a, "u");
+        assert_eq!(a.doc.get(here).refs.len(), 3);
+        // Pasting a copied node keeps its links.
+        k(&mut a, "y y p");
+        assert_eq!(a.doc.get(a.selected).refs.len(), 3);
+        // Nothing to go back to now.
+        k(&mut a, "ctrl-o");
+        assert_eq!(a.path.as_deref(), Some(d.join("a.mind").as_path()));
     }
 
     #[test]

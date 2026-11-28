@@ -437,6 +437,9 @@ impl<'a> Ctx<'a> {
         if !n.note.is_empty() {
             w += NOTE_W;
         }
+        if !n.refs.is_empty() {
+            w += NOTE_W;
+        }
         let h = lines.max(1) as f32 * spec.level.line_height() + 2.0 * (spec.pad_y + RING);
         if spec.style == Style::Dot {
             // Dot on top, label below: the top padding holds the dot.

@@ -19,6 +19,12 @@ pub enum Action {
     EditNote,
     /// Edit the note full-window.
     EditNotePage,
+    /// Follow the selected node's link (`g f`).
+    FollowLink,
+    /// Back to where the last followed link started (`Ctrl-O`).
+    JumpBack,
+    /// Go to a node that links to the selected one (`g b`).
+    GoBacklink,
     Cut,
     Yank,
     Paste { as_child: bool },
@@ -91,6 +97,10 @@ pub enum PaletteKind {
     Themes,
     /// A question for Claude about the selected node.
     AskClaude,
+    /// Which of the node's links `g f` follows.
+    Follow,
+    /// Which node linking here `g b` goes to.
+    LinkedFrom,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -307,7 +317,7 @@ pub static LEADER: Menu = Menu {
                 Item { key: "r", label: "Rename", target: act!(Action::EditEnd) },
                 Item { key: "t", label: "Edit note", target: act!(Action::EditNote) },
                 Item { key: "v", label: "Fields…", target: act!(Action::OpenPalette(PaletteKind::Fields)) },
-                Item { key: "L", label: "Link to…", target: act!(Action::OpenPalette(PaletteKind::LinkTo)) },
+                Item { key: "L", label: "Link to node, map or file…", target: act!(Action::OpenPalette(PaletteKind::LinkTo)) },
                 Item { key: "d", label: "Delete", target: act!(Action::Cut) },
             ],
         },
@@ -367,6 +377,9 @@ pub static NORMAL: &[(&str, &str, fn() -> Action)] = &[
     ("up", "", || Action::Move(Dir::Up)),
     ("right", "", || Action::Move(Dir::Right)),
     ("g g", "Select the root", || Action::GoRoot),
+    ("g f", "Follow link (node, other map, file or URL)", || Action::FollowLink),
+    ("ctrl-o", "Back to where the link was followed from", || Action::JumpBack),
+    ("g b", "Go to a node that links here (backlinks)", || Action::GoBacklink),
     ("alt-h", "Move node left", || Action::MoveNode(Dir::Left)),
     ("alt-j", "Move node down", || Action::MoveNode(Dir::Down)),
     ("alt-k", "Move node up", || Action::MoveNode(Dir::Up)),
@@ -553,6 +566,9 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "add-sibling", detail: "Add a sibling below the selected node", keys: "Enter", action: || Action::AddSibling { after: true } },
     Command { name: "rename", detail: "Edit the selected node's text", keys: "i", action: || Action::EditEnd },
     Command { name: "note", detail: "Edit the selected node's note", keys: "Space t", action: || Action::EditNote },
+    Command { name: "follow", detail: "Follow the node's link (node, other map, file or URL)", keys: "g f", action: || Action::FollowLink },
+    Command { name: "backlinks", detail: "Go to a node that links here", keys: "g b", action: || Action::GoBacklink },
+    Command { name: "back", detail: "Back to where the last link was followed from", keys: "Ctrl+O", action: || Action::JumpBack },
     Command { name: "note page", detail: "Edit the note full-window", keys: "e", action: || Action::EditNotePage },
     Command { name: "delete", detail: "Cut the selected node and its branch", keys: "dd", action: || Action::Cut },
     Command { name: "move-to", detail: "Move the selected branch under another node", keys: "Space m", action: || Action::OpenPalette(PaletteKind::MoveTo) },

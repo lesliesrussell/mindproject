@@ -201,7 +201,7 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
             }
         }
         let folded = node.folded && !node.children.is_empty();
-        let extras = if folded { BADGE_W } else { 0.0 } + if node.note.is_empty() { 0.0 } else { NOTE_W };
+        let extras = if folded { BADGE_W } else { 0.0 } + if node.note.is_empty() { 0.0 } else { NOTE_W } + if node.refs.is_empty() { 0.0 } else { NOTE_W };
         let inner_l = nx + RING + n.pad_x + if n.badge_before { extras } else { 0.0 };
         let inner_r = inner_l + n.text_w;
         let lh = n.level.line_height();
@@ -226,6 +226,10 @@ pub fn svg(doc: &Doc, lay: &Layout, m: &dyn Measure) -> String {
         let cy = ny + n.h / 2.0;
         if !node.note.is_empty() {
             let _ = write!(out, r#"<text x="{:.1}" y="{:.1}" font-family="{MONO}" font-size="12" fill="{}">¶</text>"#, ex, cy + 4.0, hex(th().muted));
+            ex += NOTE_W;
+        }
+        if !node.refs.is_empty() {
+            let _ = write!(out, r#"<text x="{:.1}" y="{:.1}" font-family="{MONO}" font-size="12" fill="{}">↗</text>"#, ex, cy + 4.0, hex(th().muted));
             ex += NOTE_W;
         }
         if folded {

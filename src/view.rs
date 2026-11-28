@@ -492,7 +492,7 @@ impl MindView {
         if p.badge_before {
             mx <= p.x + BADGE_W + 8.0
         } else {
-            mx >= p.x + p.w - BADGE_W - 8.0 - if n.note.is_empty() { 0.0 } else { NOTE_W }
+            mx >= p.x + p.w - BADGE_W - 8.0 - if n.note.is_empty() { 0.0 } else { NOTE_W } - if n.refs.is_empty() { 0.0 } else { NOTE_W }
         }
     }
 
@@ -1426,6 +1426,9 @@ impl MindView {
             if !n.note.is_empty() {
                 inner = inner.child(div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(th().muted)).font_weight(FontWeight::NORMAL).child("¶"));
             }
+            if !n.refs.is_empty() {
+                inner = inner.child(div().flex_none().w(px((NOTE_W - 4.0) * z)).font_family(MONO).text_size(px(12.0 * z)).text_color(c(th().muted)).font_weight(FontWeight::NORMAL).child("↗"));
+            }
             if n.folded && !n.children.is_empty() {
                 inner = inner.child(
                     div()
@@ -1563,6 +1566,9 @@ impl MindView {
             }
             if !n.note.is_empty() {
                 row = row.child(div().font_family(MONO).text_size(px(12.)).text_color(c(th().muted)).child("¶"));
+            }
+            if !n.refs.is_empty() {
+                row = row.child(div().font_family(MONO).text_size(px(12.)).text_color(c(th().muted)).child("↗"));
             }
             list = list.child(row);
         }
@@ -1716,8 +1722,10 @@ impl MindView {
             PaletteKind::Examples => "Example",
             PaletteKind::Themes => "Theme",
             PaletteKind::AskClaude => "Ask Claude",
+            PaletteKind::Follow => "Follow",
+            PaletteKind::LinkedFrom => "Linked from",
         };
-        let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_))).count();
+        let node_rows = pal.rows.iter().filter(|r| matches!(r, Row::Node(_) | Row::Ext(..))).count();
         let count = match pal.kind {
             PaletteKind::FindNode | PaletteKind::FullText | PaletteKind::MoveTo | PaletteKind::LinkTo if !pal.input.text.trim().is_empty() => {
                 format!("{node_rows} match{}", if node_rows == 1 { "" } else { "es" })
@@ -1834,7 +1842,15 @@ impl MindView {
                 (Row::Template(..), _) => "Templates",
                 (Row::Node(_), PaletteKind::FullText) => "Titles and notes",
                 (Row::Node(_), PaletteKind::MoveTo) => "New parent",
-                (Row::Node(_), PaletteKind::LinkTo) => "Link to",
+                (Row::Node(_), PaletteKind::LinkTo) => "In this map",
+                (Row::Node(_), PaletteKind::Follow) => "In this map",
+                (Row::Ext(..), PaletteKind::Follow) => "Out of this map",
+                (Row::Ext(t, _), _) => match t.kind {
+                    crate::app::ExtKind::MapNode => "Other maps",
+                    crate::app::ExtKind::File => "Files",
+                    crate::app::ExtKind::Url => "Web",
+                    crate::app::ExtKind::Backlink => "Linked from",
+                },
                 (Row::Node(_), _) => "Nodes",
                 (Row::Path(..), _) => "Recent maps",
                 (Row::Field(..), _) => "Fields of this node",
@@ -1903,6 +1919,19 @@ impl MindView {
                     r.child(div().flex_none().w(px(140.)).child(styled(t.name, marks, mark))).child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(t.detail))
                 }
                 Row::Node(h) => self.palette_node_row(r, h, pal.kind, mark, snip_mark),
+                Row::Ext(t, marks) => {
+                    let linked = pal.kind == PaletteKind::LinkTo && app.doc.contains(p_origin(app)) && app.doc.get(p_origin(app)).refs.iter().any(|x| x.to == t.to);
+                    let icon = match t.kind {
+                        crate::app::ExtKind::MapNode => "◇",
+                        crate::app::ExtKind::File => "▤",
+                        crate::app::ExtKind::Url => "↗",
+                        crate::app::ExtKind::Backlink => "↙",
+                    };
+                    let meta = if linked { format!("linked · Enter removes · {}", t.place) } else { t.place.clone() };
+                    r.child(div().flex_none().w(px(14.)).text_color(c(th().sheet_muted)).child(icon))
+                        .child(div().flex_none().max_w(px(380.)).truncate().child(styled(&t.label, marks, mark)))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c(th().sheet_muted)).child(meta))
+                }
                 Row::Path(p, marks) => {
                     let s = display_path(p);
                     let current = app.path.as_ref() == Some(p);
@@ -2022,11 +2051,16 @@ impl MindView {
         let editing = app.editing_note().map(|(id, ed)| (id, ed.clone()));
         let id = editing.as_ref().map(|(id, _)| *id).unwrap_or(app.selected);
         let n = app.doc.get(id);
-        if field.is_none() && editing.is_none() && (n.note.is_empty() || app.mode == Mode::Insert || inline_notes) {
+        let map = app.path.clone();
+        let refs: Vec<crate::app::ExtTarget> = if editing.is_none() && field.is_none() { n.refs.iter().map(|r| crate::app::ExtTarget::from_ref(r, map.as_deref())).collect() } else { vec![] };
+        let backs = if editing.is_none() && field.is_none() { app.backlinks_of(id) } else { vec![] };
+        let has_note = !n.note.is_empty() && !inline_notes;
+        if field.is_none() && editing.is_none() && ((!has_note && refs.is_empty() && backs.is_empty()) || app.mode == Mode::Insert) {
             return None;
         }
         let label = match &field {
             Some((name, _)) => format!("FIELD · {}", name.to_uppercase()),
+            None if editing.is_none() && !has_note => "LINKS".to_string(),
             None => "NOTE".to_string(),
         };
         let is_field = field.is_some();
@@ -2073,9 +2107,65 @@ impl MindView {
             self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(width), px(120.)));
         }
         let sel = editing.as_ref().and_then(|(_, ed)| ed.selection());
-        let body = self.note_body(&text, cursor, sel, 13.0, cx).max_h(px(body_max));
-        panel = panel.child(body);
+        if editing.is_some() || has_note {
+            let body = self.note_body(&text, cursor, sel, 13.0, cx).max_h(px(body_max));
+            panel = panel.child(body);
+        }
+        // Links out of the map and backlinks, under the note; a click follows one.
+        if !refs.is_empty() || !backs.is_empty() {
+            let mut list = self.link_list(&refs, &backs, cx);
+            if has_note {
+                list = list.mt(px(6.)).pt(px(6.)).border_t_1().border_color(c(th().line));
+            }
+            let mut hint = vec![];
+            if !refs.is_empty() {
+                hint.push(if refs.len() == 1 { "g f follows" } else { "g f picks a link" });
+            }
+            if !backs.is_empty() {
+                hint.push(if backs.len() == 1 { "g b goes to the backlink" } else { "g b picks a backlink" });
+            }
+            hint.push("Ctrl-O comes back");
+            panel = panel.child(list).child(div().text_size(px(11.)).text_color(c(th().muted)).child(hint.join(" · ")));
+        }
         Some(panel)
+    }
+
+    /// Links out of the node, then "Linked from"; clicking a row follows it.
+    fn link_list(&self, refs: &[crate::app::ExtTarget], backs: &[crate::app::ExtTarget], cx: &mut Context<Self>) -> gpui::Div {
+        let mut list = div().flex().flex_col().gap(px(2.));
+        let row = |i: usize, t: &crate::app::ExtTarget, icon: &'static str, cx: &mut Context<Self>| {
+            let place = match t.kind {
+                crate::app::ExtKind::Url => "web".to_string(),
+                _ => t.place.clone(),
+            };
+            let r = crate::doc::Ref { to: t.to.clone(), label: t.label.clone() };
+            div()
+                .id(("link", i))
+                .flex()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(div().flex_none().font_family(MONO).text_color(c(th().muted)).child(icon))
+                .child(div().flex_none().max_w(px(300.)).truncate().text_color(c(th().accent())).child(t.label.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(c(th().muted)).child(place))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        this.app.follow_ref_pub(&r);
+                        cx.stop_propagation();
+                        this.after_change(window, cx);
+                    }),
+                )
+        };
+        for (i, t) in refs.iter().enumerate() {
+            list = list.child(row(i, t, "↗", cx));
+        }
+        if !backs.is_empty() {
+            list = list.child(div().pt(px(if refs.is_empty() { 0. } else { 4. })).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().muted)).child(format!("LINKED FROM · {}", backs.len())));
+            for (i, t) in backs.iter().enumerate() {
+                list = list.child(row(1000 + i, t, "↙", cx));
+            }
+        }
+        list
     }
 
     /// A note as live-preview Markdown, scrolling to follow the caret.
@@ -2150,7 +2240,14 @@ impl MindView {
         path.pop();
         let crumb = path.join(" › ");
         let col_w = (vw - 64.0).clamp(240.0, 760.0);
-        let body = self.note_body(&ed.text, Some(ed.cursor), ed.selection(), 15.0, cx).flex_1().min_h_0().pb(px(if bar { BAR_H + 24.0 } else { 24.0 }));
+        let backs = self.app.backlinks_of(id);
+        let map = self.app.path.clone();
+        let refs: Vec<crate::app::ExtTarget> = self.app.doc.get(id).refs.iter().map(|r| crate::app::ExtTarget::from_ref(r, map.as_deref())).collect();
+        let body = self.note_body(&ed.text, Some(ed.cursor), ed.selection(), 15.0, cx).flex_1().min_h_0().pb(px(16.));
+        // Obsidian-style: links and backlinks under the note.
+        let links = (!refs.is_empty() || !backs.is_empty()).then(|| {
+            self.link_list(&refs, &backs, cx).flex_none().max_h(px(180.)).overflow_hidden().pt(px(10.)).border_t_1().border_color(c(th().line)).text_size(px(13.)).line_height(px(20.))
+        });
         let head = div()
             .flex_none()
             .flex()
@@ -2189,7 +2286,7 @@ impl MindView {
                 .justify_center()
                 .occlude()
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .child(div().w(px(col_w)).h_full().pt(px(28.)).flex().flex_col().child(head).child(body)),
+                .child(div().w(px(col_w)).h_full().pt(px(28.)).pb(px(if bar { BAR_H + 16.0 } else { 16.0 })).flex().flex_col().child(head).child(body).children(links)),
         )
     }
 
@@ -2203,6 +2300,8 @@ impl MindView {
                 Some(PaletteKind::FullText) => ("SEARCH", th().branch[2]),
                 Some(PaletteKind::MoveTo) => ("MOVE", th().branch[1]),
                 Some(PaletteKind::LinkTo) => ("LINK", th().branch[1]),
+                Some(PaletteKind::Follow) => ("FOLLOW", th().branch[1]),
+                Some(PaletteKind::LinkedFrom) => ("BACKLINKS", th().branch[1]),
                 Some(PaletteKind::NewMap) => ("NEW", th().branch[3]),
                 Some(PaletteKind::Fields) => ("FIELD", th().branch[2]),
                 Some(PaletteKind::Examples) => ("OPEN", th().branch[3]),

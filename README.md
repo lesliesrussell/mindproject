@@ -133,6 +133,23 @@ compound subject and compound complement; and a compound predicate.
 Links are drawn as dashed arrows; in mind maps they route around the outside of the tree.
 `Space L` on the same pair removes the link.
 
+**Links out of the map:** the same `Space L` also lists the nodes of your other maps (every map in
+this map's folder and its subfolders, a few levels down, plus your recent maps) and the other files
+in the folder tree. Type a URL, or the path of any file, to link to that. A node with links out of
+the map shows `↗`, and selecting it lists them in the panel at the bottom (click one to follow it).
+`g f` follows the link: a node in another map opens that map in this window (saving this one first)
+with the node selected; a file opens in its default app; a URL opens in the browser. With several
+links, `g f` asks which. `Ctrl-O` goes back to where you followed from, like vim's jump list, as many
+times as you followed. `g f` also follows an ordinary link to another node in the same map.
+`Space L` on the same target again removes the link. Paths are stored relative to the map's
+folder, so a folder of maps can be moved or synced as a whole.
+
+**Backlinks**, as in Obsidian: when a map opens, mind looks through the same maps (this folder
+tree and recent maps) for links into it. Select a node and the panel at the bottom lists
+**Linked from**: every node, here or in another map, that links to it (links to the map as a whole
+count for its root). Click one, or press `g b`, to go there; with several, `g b` asks which.
+`Ctrl-O` comes back. The full-window note (`e`) shows the node's links and backlinks under the note.
+
 ## Themes
 
 `Space T` (or `:theme`, or vim's `:colorscheme nord`) opens the theme list. Moving through it
@@ -275,6 +292,9 @@ scrolls as far as needed to keep it in view, and clicking a node never moves the
 |---|---|
 | `h j k l` / arrows | Move the selection. Mind maps follow the tree (on the left side `h` goes deeper); org charts go down to children and up to the parent; other types move to the nearest node on screen |
 | `gg` | Select the root |
+| `gf` | Follow the node's link (another node, a node in another map, a file or a URL) |
+| `gb` | Go to a node that links here (backlinks) |
+| `Ctrl-O` | Back to where the last link was followed from |
 | `Tab` / `a` | Add a child and type its text |
 | `Enter` / `o`, `Shift+Enter` / `O` | Add a sibling after / before |
 | `i` `I` `S` | Rename (cursor at end / at start / replace) |
@@ -371,7 +391,8 @@ small and diff cleanly:
     "id": "4df5294d",
     "text": "v0.2 work",
     "children": [
-      { "id": "d7a32d67", "text": "To do", "note": "Anything not started", "fields": { "Owner": "Sam" } },
+      { "id": "d7a32d67", "text": "To do", "note": "Anything not started", "fields": { "Owner": "Sam" },
+        "refs": [{ "to": "../plans/roadmap.mind#a81c09e2", "label": "Q1 goals" }, { "to": "spec.pdf" }] },
       { "id": "fae8eac6", "text": "Done", "color": 2, "folded": true, "children": [] }
     ]
   },
@@ -386,6 +407,9 @@ small and diff cleanly:
   5 olive). Without it a node inherits its branch's color.
 - `id`: stable per node; `links` refer to these ids. Links to ids that no longer exist are dropped on load.
 - `note`: free text, searched by `Space /`.
+- `refs`: links out of the map. `to` is `other.mind#id` (a node in another map), `other.mind`,
+  the path of any file, or a URL; paths are relative to this map's folder (absolute for a map never
+  saved). `label` is what it pointed at when linked, shown without opening the target.
 - `ai`: `true` on a node Claude wrote (drawn with a small spark); renaming it by hand clears it.
 
 Saving writes a temporary file and renames it over the target, so a crash can't leave half
@@ -430,6 +454,9 @@ mindctl map.mind edit 9e0 -t "Editing (done)" -f Owner=Leslie
 mindctl map.mind mv 9e0 f88 --at 0
 printf 'Goals\n  Fast\n  | under 1s\n' | mindctl map.mind paste root
 printf 'add root Risks\nadd $ Scope creep\nrm 3f4\n' | mindctl map.mind batch
+mindctl map.mind ref 9e0 ../plans/roadmap.mind#Q1 goals   # link out to a node of another map
+mindctl map.mind ref 9e0 spec.pdf                         # or any file, or a URL
+mindctl map.mind backlinks 9e0                            # what links to it, from maps nearby
 ```
 
 ```
@@ -469,7 +496,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 
 `cargo test` runs 110 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
-(contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, Markdown notes and list continuation, templates, links,
+(contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, Markdown notes and list continuation, templates, links, links to other maps and files, backlinks,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,
 corrupt files, recovery on quit).
 
