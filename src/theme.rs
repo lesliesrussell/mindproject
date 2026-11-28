@@ -294,6 +294,11 @@ pub static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
     include_bytes!("../assets/fonts/PatrickHand-Regular.ttf"),
+    // Italics for *emphasis* in notes: macOS will not slant a font that has
+    // none. Kept last because export.rs picks fonts above by index.
+    include_bytes!("../assets/fonts/InstrumentSans-400-Italic.ttf"),
+    include_bytes!("../assets/fonts/InstrumentSans-600-Italic.ttf"),
+    include_bytes!("../assets/fonts/InstrumentSans-700-Italic.ttf"),
 ];
 
 /// Tests that change the global theme hold this so they do not interleave.

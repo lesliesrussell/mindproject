@@ -80,6 +80,12 @@ pub struct Search {
     pub idx: usize,
 }
 
+/// Tallest the note panel's text area gets before it scrolls, for a window
+/// `vh` pixels high.
+pub fn note_body_max(vh: f32) -> f32 {
+    (vh * 0.42).clamp(160.0, 400.0)
+}
+
 pub struct App {
     pub doc: Doc,
     pub path: Option<PathBuf>,
@@ -99,6 +105,8 @@ pub struct App {
     pub palette: Option<Palette>,
     pub help: bool,
     pub outline: bool,
+    /// The note being edited fills the window instead of the bottom panel.
+    pub note_page: bool,
     pub zoom: f32,
     /// Map coordinate shown at the viewport center.
     pub camera: (f32, f32),
@@ -455,6 +463,7 @@ impl App {
             field_edit: None,
             col: 0,
             edit_is_new: false,
+            note_page: false,
             edit_original: String::new(),
             undo: vec![],
             redo: vec![],
@@ -752,6 +761,7 @@ impl App {
 
     /// The edit session was preceded by a checkpoint; drop it if nothing changed.
     fn commit_edit(&mut self) {
+        self.note_page = false;
         if let Some(f) = self.field_edit.take() {
             let Some((_, ed)) = self.edit.take() else { return };
             self.mode = Mode::Normal;
@@ -796,6 +806,7 @@ impl App {
     }
 
     fn cancel_edit(&mut self) {
+        self.note_page = false;
         self.edit = None;
         self.field_edit = None;
         self.edit_is_new = false;
@@ -835,7 +846,9 @@ impl App {
         // Keep clear of whatever is open at the bottom edge, and only that.
         let bottom_reserved = if self.palette.is_some() || self.help || !self.resolver.is_idle() {
             (vh * 0.4).min(320.0)
-        } else if self.editing_note().is_some() || (self.editing_field().is_some() && self.doc.layout != LayoutKind::TreeTable) {
+        } else if self.editing_note().is_some() {
+            note_body_max(vh) + 60.0
+        } else if self.editing_field().is_some() && self.doc.layout != LayoutKind::TreeTable {
             170.0
         } else if self.banner.is_some() || self.conflict {
             40.0
@@ -992,6 +1005,11 @@ impl App {
             Action::EditNote => {
                 self.checkpoint();
                 self.begin_edit(EditTarget::Note(sel), true, false);
+            }
+            Action::EditNotePage => {
+                self.checkpoint();
+                self.begin_edit(EditTarget::Note(sel), true, false);
+                self.note_page = true;
             }
             Action::Cut => {
                 if self.doc.is_root(sel) {
@@ -2227,6 +2245,11 @@ impl App {
             _ => None,
         }
     }
+    /// The note open full-window, if any.
+    pub fn note_page_edit(&self) -> Option<(NodeId, &TextEdit)> {
+        self.editing_note().filter(|_| self.note_page)
+    }
+
     pub fn editing_note(&self) -> Option<(NodeId, &TextEdit)> {
         if self.field_edit.is_some() {
             return None;
@@ -2259,6 +2282,17 @@ impl App {
             }
             f.cursor = b;
             f.marked = None;
+            f.anchor = None;
+        }
+    }
+
+    /// Move the caret to `byte`, extending the selection (shift-click, drag).
+    pub fn extend_to(&mut self, byte: usize) {
+        let Some(f) = self.text_field() else { return };
+        let anchor = f.anchor.unwrap_or(f.cursor);
+        self.set_cursor(byte);
+        if let Some(f) = self.text_field() {
+            f.anchor = Some(anchor);
         }
     }
 
@@ -2448,6 +2482,25 @@ mod tests {
         k(&mut a, "enter");
         assert_eq!(a.doc.get(a.selected).text, "Autosave");
         assert_eq!(a.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn e_opens_the_note_full_window_and_esc_returns() {
+        let mut a = built();
+        k(&mut a, "g g l e");
+        assert!(a.note_page_edit().is_some());
+        typ(&mut a, "# Hi");
+        k(&mut a, "enter");
+        typ(&mut a, "- x");
+        k(&mut a, "enter");
+        assert_eq!(a.note_page_edit().unwrap().1.text, "# Hi\n- x\n- ");
+        k(&mut a, "escape");
+        assert!(a.note_page_edit().is_none());
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(a.doc.get(a.selected).note, "# Hi\n- x\n-");
+        // Space t still opens the small panel.
+        k(&mut a, "space t");
+        assert!(a.editing_note().is_some() && a.note_page_edit().is_none());
     }
 
     #[test]

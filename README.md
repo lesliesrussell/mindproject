@@ -218,6 +218,51 @@ are). Board, matrix, document, tree table and sentence diagrams keep their layou
 Hand-drawn still redraw board cards and matrix cells, and Hand-drawn uses its font everywhere.
 The wobble of a hand-drawn node comes from its id, so it stays the same every time it is drawn.
 
+## Notes
+
+Every node can carry a note (`Space t`, or click the note panel). A `¶` on a node means it has one.
+Notes are Markdown with a live preview, as in Obsidian: each line is styled as you type, and the
+markup is hidden on every line except the one the caret is on, so you always edit the source but
+read the result.
+
+| Markdown | Shows as |
+|---|---|
+| `# ` to `###### ` | Headings (the first three in larger type) |
+| `- `, `* `, `+ ` | Bullets; indent with spaces to nest |
+| `- [ ] `, `- [x] ` | Tasks (☐ / ☑) |
+| `1. ` | Numbered items |
+| `> ` | Quotes |
+| ```` ``` ```` | Code blocks (monospace, no styling inside) |
+| `---` | A rule |
+| `**bold**`, `*italic*`, `` `code` ``, `~~struck~~`, `[text](url)` | Inline styles |
+
+`e` opens the selected node's note full-window: the map gives way to a page with the node's title
+and path at the top, and the status line stays. `Esc` goes back to the map. `Space t` still opens the
+smaller panel at the bottom; both editors take the same keys.
+
+| Key | In a note |
+|---|---|
+| Arrows, `⌥←` `⌥→` | Move; up and down go by line |
+| `Home` `End` / `⌘←` `⌘→`, `⌘↑` `⌘↓` | Start or end of the line, of the note |
+| `⇧` + any of those, `⌘A` | Select; typing replaces the selection. Drag or shift-click also select |
+| `⌘C` `⌘X` `⌘V` | Copy, cut, paste |
+| `⌘Z`, `⌘⇧Z` | Undo, redo (a run of typing is one step) |
+| `⌘B` `⌘I` `⌘E` `⌘⇧X` | Bold, italic, code, strikethrough: the selection or the word at the caret; again to remove |
+| `⌘K` | Link: `[text]()` with the caret in the parentheses; on a URL, `[](url)` |
+| `⌘1` … `⌘6`, `⌘0` | Heading level for the line (same level again, or `⌘0`, back to text) |
+| `⌘M` `⌘O` `⌘T` `⌘⇧.` | Bullets, numbers (ordered), tasks, quote for the line or selected lines; again to remove |
+| `⌘↩` | Check or uncheck a task (makes one from any other line) |
+| `Enter` | New line, carrying on a list or quote; on an empty item, ends the list |
+| `⇧Enter` | Plain new line |
+| `Tab`, `⇧Tab` | Indent or outdent list items or selected lines (two spaces); elsewhere Tab types two spaces |
+| `⌥↑` `⌥↓` | Move the line or selected lines up or down |
+| `Esc` | Done |
+
+Long notes scroll, following the caret. Claude's answers (`Space q`) are shown the same way.
+
+Notes are stored as plain Markdown text in the `note` field, so `mindctl -n`, the Markdown export
+and the Document map type all see exactly what you typed.
+
 ## Keys
 
 Press `?` in the app for the full list. The essentials:
@@ -233,6 +278,7 @@ scrolls as far as needed to keep it in view, and clicking a node never moves the
 | `Tab` / `a` | Add a child and type its text |
 | `Enter` / `o`, `Shift+Enter` / `O` | Add a sibling after / before |
 | `i` `I` `S` | Rename (cursor at end / at start / replace) |
+| `e` | Edit the note full-window (Markdown, live preview; `Esc` back to the map) |
 | `dd` `yy` `p` `P` | Cut, copy, paste as child, paste as sibling |
 | `Alt+h j k l` | Move the node: along its siblings reorders, across indents or outdents. Follows the diagram, so in an org chart `Alt+h`/`Alt+l` reorder |
 | `za` `zc` `zo` `zM` `zR` | Fold toggle / fold / unfold / fold all / unfold all |
@@ -406,6 +452,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `src/doc.rs` | Tree model, links, editing operations, JSON format, Markdown/OPML |
 | `src/layout.rs` | The thirteen map types' layouts (graph: force-directed), connectors, frames and text blocks, link routing, navigation (pure, unit-tested) |
 | `src/keys.rs` | Keymap tables, sequence and leader resolver, palette commands, ex commands, text editing and IME composition |
+| `src/md.rs` | Live-preview Markdown for notes: line styles, inline styles, hidden markup and the display-to-source map (pure, unit-tested) |
 | `src/search.rs` | Fuzzy matcher and full-text search with snippets |
 | `src/app.rs` | App state machine: modes, undo, palette, templates, mouse operations, files, autosave, conflicts, recovery |
 | `src/export.rs` | SVG from the layout; PNG and PDF from the SVG |
@@ -420,9 +467,9 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |
 
-`cargo test` runs 101 tests: the format, every layout (no overlapping nodes in any type or node style, folded
+`cargo test` runs 110 tests: the format, every layout (no overlapping nodes in any type or node style, folded
 or not), navigation, keys, both searches, export to all formats, and end-to-end app flows
-(contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, templates, links,
+(contrast of every theme, building maps by keys, mouse clicks and drag-and-drop, caret placement, Markdown notes and list continuation, templates, links,
 fields and table editing, undoing folds, autosave, external edits and the conflict path,
 corrupt files, recovery on quit).
 

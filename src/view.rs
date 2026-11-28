@@ -11,9 +11,9 @@ use crate::search::NodeHit;
 use crate::shape::{self, Seg, Shape};
 use crate::theme::*;
 use gpui::{
-    canvas, div, point, prelude::*, px, rgb, rgba, App as GpuiApp, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    canvas, div, point, prelude::*, px, rgb, rgba, App as GpuiApp, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, ScrollWheelEvent, SharedString, StyledText, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
+    FontStyle, Pixels, ScrollHandle, ScrollWheelEvent, SharedString, StrikethroughStyle, StyledText, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowOptions,
     WindowTextSystem,
 };
 use std::cell::Cell;
@@ -57,6 +57,16 @@ struct TextHit {
     weight: FontWeight,
     line_height: f32,
     align: Align,
+    /// Display byte ranges drawn bold (hit testing shapes them the same way).
+    bold: Vec<Range<usize>>,
+}
+
+/// One drawn line of a note, for placing the caret from a click.
+struct NoteLineHit {
+    hit: TextHit,
+    line: crate::md::Line,
+    /// Display byte where the caret glyph was inserted.
+    caret: Option<usize>,
 }
 
 /// Wrap the element showing the active text so a click inside it places the
@@ -68,7 +78,7 @@ fn caret_wrap(el: gpui::Div, ed: &TextEdit, family: &'static str, size: f32, wei
     display.push_str(&ed.text[..ed.cursor]);
     display.push('|');
     display.push_str(&ed.text[ed.cursor..]);
-    let hit = TextHit { bounds: cell.clone(), display, caret_byte: ed.cursor, family, size, weight, line_height, align };
+    let hit = TextHit { bounds: cell.clone(), display, caret_byte: ed.cursor, family, size, weight, line_height, align, bold: vec![] };
     let el = el
         .relative()
         .child(canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
@@ -86,8 +96,20 @@ fn caret_wrap(el: gpui::Div, ed: &TextEdit, family: &'static str, size: f32, wei
 /// Byte index in `display` closest to `local` (relative to the text's
 /// top-left), following GPUI's wrapping at `wrap_w`.
 fn index_for_point(ts: &WindowTextSystem, h: &TextHit, wrap_w: f32, local: (f32, f32)) -> usize {
-    let run = TextRun { len: h.display.len(), font: font(h.family, h.weight), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
-    let Ok(paras) = ts.shape_text(SharedString::from(h.display.clone()), px(h.size), &[run], Some(px(wrap_w + 1.0)), None) else {
+    let run = |len: usize, w: FontWeight| TextRun { len, font: font(h.family, w), color: c(th().ink), background_color: None, underline: None, strikethrough: None };
+    let mut runs = vec![];
+    let mut at = 0;
+    for r in &h.bold {
+        if r.start > at {
+            runs.push(run(r.start - at, h.weight));
+        }
+        runs.push(run(r.end - r.start, FontWeight::BOLD));
+        at = r.end;
+    }
+    if at < h.display.len() || runs.is_empty() {
+        runs.push(run(h.display.len() - at, h.weight));
+    }
+    let Ok(paras) = ts.shape_text(SharedString::from(h.display.clone()), px(h.size), &runs, Some(px(wrap_w + 1.0)), None) else {
         return h.display.len();
     };
     let mut y0 = 0.0;
@@ -327,6 +349,13 @@ pub struct MindView {
     /// Screen rect of the active text field, for the input method's popup.
     text_rect: Bounds<Pixels>,
     text_hit: Option<TextHit>,
+    /// Lines of the note panel, for clicks.
+    note_lines: Vec<NoteLineHit>,
+    note_scroll: ScrollHandle,
+    /// (cursor, text length) the note panel last scrolled for.
+    note_followed: Option<(usize, usize)>,
+    /// A drag that started in the note text selects.
+    note_drag: bool,
     _quit_sub: gpui::Subscription,
 }
 
@@ -371,6 +400,10 @@ impl MindView {
             last_frame: None,
             text_rect: Bounds::default(),
             text_hit: None,
+            note_lines: vec![],
+            note_scroll: ScrollHandle::new(),
+            note_followed: None,
+            note_drag: false,
             _quit_sub: quit_sub,
         }
     }
@@ -408,6 +441,34 @@ impl MindView {
             cx.stop_propagation();
             cx.notify();
             return;
+        }
+        // Clipboard in text fields (the app has no Edit menu to do it).
+        if matches!(tok.as_str(), "cmd-c" | "cmd-x" | "cmd-v") && self.app.mode != Mode::Normal {
+            if let Some(f) = self.app.text_field() {
+                let mut changed = false;
+                match tok.as_str() {
+                    "cmd-v" => {
+                        if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            f.insert(&t);
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = f.selected_text() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(t));
+                            if tok == "cmd-x" {
+                                changed = f.delete_selection();
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    self.app.text_changed();
+                }
+                cx.stop_propagation();
+                self.after_change(window, cx);
+                return;
+            }
         }
         // Keys the app does not use in a text field go on to the platform
         // input method, which turns them into text (including IME and dead keys).
@@ -563,6 +624,35 @@ impl MindView {
         self.app.set_cursor(real);
     }
 
+    /// Put the note caret where a click landed in the note panel.
+    fn click_note(&mut self, pos: gpui::Point<Pixels>, extend: bool, window: &mut Window) {
+        // The line under the pointer, else the nearest one above it.
+        let mut pick = None;
+        for (i, l) in self.note_lines.iter().enumerate() {
+            let Some(b) = l.hit.bounds.get() else { continue };
+            if pos.y >= b.origin.y {
+                pick = Some(i);
+            }
+            if pos.y < b.origin.y + b.size.height {
+                break;
+            }
+        }
+        let Some(l) = pick.or(if self.note_lines.is_empty() { None } else { Some(0) }).map(|i| &self.note_lines[i]) else { return };
+        let Some(b) = l.hit.bounds.get() else { return };
+        let local: (f32, f32) = ((pos.x - b.origin.x).into(), (pos.y - b.origin.y).into());
+        let idx = index_for_point(window.text_system(), &l.hit, b.size.width.into(), local);
+        let d = match l.caret {
+            Some(c) if idx > c => idx - 1,
+            _ => idx,
+        };
+        let src = l.line.to_source(d.min(l.line.display.len()));
+        if extend {
+            self.app.extend_to(src);
+        } else {
+            self.app.set_cursor(src);
+        }
+    }
+
     /// Render a pending SVG/PNG/PDF export or print job.
     fn run_visual_job(&mut self, measure: &GpuiMeasure) {
         let Some(job) = self.app.visual_job.take() else { return };
@@ -618,6 +708,9 @@ impl EntityInputHandler for MindView {
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         let f = self.app.text_field()?;
+        if let Some(r) = f.selection() {
+            return Some(UTF16Selection { range: f.range_to_utf16(&r), reversed: f.cursor < r.end });
+        }
         let c = f.to_utf16(f.cursor);
         Some(UTF16Selection { range: c..c, reversed: false })
     }
@@ -640,7 +733,7 @@ impl EntityInputHandler for MindView {
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.app.text_field() else { return };
-        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).unwrap_or(f.cursor..f.cursor);
+        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).or(f.selection()).unwrap_or(f.cursor..f.cursor);
         f.replace(range, text, false);
         self.app.text_changed();
         cx.notify();
@@ -655,7 +748,7 @@ impl EntityInputHandler for MindView {
         cx: &mut Context<Self>,
     ) {
         let Some(f) = self.app.text_field() else { return };
-        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).unwrap_or(f.cursor..f.cursor);
+        let range = range_utf16.map(|r| f.range_from_utf16(&r)).or(f.marked.clone()).or(f.selection()).unwrap_or(f.cursor..f.cursor);
         f.replace(range.clone(), text, true);
         if let Some(sel) = new_selected_utf16 {
             // Offsets are relative to the inserted text.
@@ -724,6 +817,128 @@ fn edit_text(ed: &TextEdit, caret_color: u32, underline_color: u32) -> StyledTex
     StyledText::new(SharedString::from(s)).with_highlights(hl)
 }
 
+/// One line of live-preview Markdown, with the caret glyph inserted at
+/// display byte `caret`. Returns the element and what a click needs.
+fn md_line(l: &crate::md::Line, caret: Option<usize>, sel: Option<Range<usize>>, base: f32) -> (gpui::Div, TextHit) {
+    use crate::md::Block;
+    let t = th();
+    let (size, weight) = match l.block {
+        Block::Heading(1) => (base + 7.0, FontWeight::SEMIBOLD),
+        Block::Heading(2) => (base + 4.0, FontWeight::SEMIBOLD),
+        Block::Heading(3) => (base + 2.0, FontWeight::SEMIBOLD),
+        Block::Heading(_) => (base, FontWeight::SEMIBOLD),
+        Block::Code | Block::Fence => (base - 1.0, FontWeight::NORMAL),
+        _ => (base, FontWeight::NORMAL),
+    };
+    let family = if matches!(l.block, Block::Code | Block::Fence) { MONO } else { SANS };
+    let line_height = (size * 1.46).round();
+    let hl_for = |st: crate::md::Style| {
+        let mut h = HighlightStyle::default();
+        if st.bold {
+            h.font_weight = Some(FontWeight::BOLD);
+        }
+        if st.italic {
+            h.font_style = Some(FontStyle::Italic);
+        }
+        if st.code && !matches!(l.block, Block::Code | Block::Fence) {
+            h.background_color = Some(c(t.column_bg));
+        }
+        if st.strike {
+            h.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: Some(c(t.muted)) });
+            h.color = Some(c(t.muted));
+        }
+        if st.link {
+            h.color = Some(c(t.accent()));
+            h.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(c(t.accent())), wavy: false });
+        }
+        if st.marker {
+            h.color = Some(c(t.muted));
+        }
+        h
+    };
+    // Highlights must not overlap: cut the line at every run, selection and
+    // caret boundary and style each piece from what covers it.
+    let n = l.display.len();
+    let sel = sel.filter(|r| r.start < r.end);
+    let mut cuts: Vec<usize> = vec![0, n];
+    for (r, _) in &l.runs {
+        cuts.extend([r.start, r.end]);
+    }
+    if let Some(r) = &sel {
+        cuts.extend([r.start, r.end]);
+    }
+    if let Some(cp) = caret {
+        cuts.push(cp);
+    }
+    cuts.retain(|c| *c <= n);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let sel_bg: Hsla = rgba((t.accent() << 8) | 0x40).into();
+    let mut display = l.display.clone();
+    let mut hl: Vec<(Range<usize>, HighlightStyle)> = vec![];
+    let mut bold: Vec<Range<usize>> = vec![];
+    // After the caret glyph goes in at `cp`, later bytes move up by one.
+    let s0 = |a: usize| if caret.is_some_and(|cp| a >= cp) { a + 1 } else { a };
+    let s1 = |b: usize| if caret.is_some_and(|cp| b > cp) { b + 1 } else { b };
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b {
+            continue;
+        }
+        let st = l.runs.iter().find(|(r, _)| r.start <= a && a < r.end).map(|(_, s)| *s).unwrap_or_default();
+        let mut h = hl_for(st);
+        if sel.as_ref().is_some_and(|r| r.start <= a && b <= r.end) {
+            h.background_color = Some(sel_bg);
+        }
+        let range = s0(a)..s1(b);
+        if h != HighlightStyle::default() {
+            hl.push((range.clone(), h));
+        }
+        if st.bold {
+            bold.push(range);
+        }
+    }
+    if let Some(cp) = caret {
+        display.insert(cp, '|');
+        hl.push((cp..cp + 1, HighlightStyle { color: Some(c(t.accent())), font_weight: Some(FontWeight::BOLD), ..Default::default() }));
+        bold.push(cp..cp + 1);
+    }
+    hl.sort_by_key(|(r, _)| r.start);
+    bold.sort_by_key(|r| r.start);
+    let cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let hit = TextHit { bounds: cell.clone(), display: display.clone(), caret_byte: caret.unwrap_or(usize::MAX), family, size, weight, line_height, align: Align::Left, bold };
+    let text: gpui::AnyElement = if display.is_empty() {
+        div().h(px(line_height)).into_any_element()
+    } else {
+        StyledText::new(SharedString::from(display)).with_highlights(hl).into_any_element()
+    };
+    let inner = div()
+        .relative()
+        .w_full()
+        .min_h(px(line_height))
+        .font_family(family)
+        .text_size(px(size))
+        .line_height(px(line_height))
+        .font_weight(weight)
+        .child(text)
+        .child(canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+    let mut row = div().w_full().flex().flex_row().text_color(c(t.ink));
+    if !l.active && l.indent > 0 {
+        row = row.pl(px(l.indent as f32 * 7.0));
+    }
+    match l.block {
+        Block::Heading(n) if n <= 2 => row = row.pt(px(4.)),
+        Block::Quote => row = row.child(div().flex_none().w(px(3.)).mr(px(9.)).rounded(px(1.5)).bg(c(t.line))).text_color(c(t.muted)),
+        Block::Code | Block::Fence => row = row.bg(c(t.column_bg)).px(px(8.)),
+        Block::Rule if !l.active => {
+            let rule = div().absolute().left_0().right_0().top(px((line_height / 2.0).floor())).h(px(1.)).bg(c(t.line));
+            return (row.child(inner.child(rule)), hit);
+        }
+        _ => {}
+    }
+    (row.child(inner), hit)
+}
+
 fn kc(label: &str) -> gpui::Div {
     div()
         .flex_none()
@@ -786,12 +1001,21 @@ impl Render for MindView {
             .font_family(SANS)
             .text_color(c(th().ink));
 
-        root = if self.app.outline { root.child(self.render_outline(vw, map_h, cx)) } else { root.child(self.render_map(vw, map_h, cx)) };
-
         let mut bottom = STATUS_H;
         let bar = self.render_bar(&mut bottom, cx);
+        if self.app.note_page_edit().is_some() {
+            if let Some(page) = self.render_note_page(vw, map_h, bar.is_some(), cx) {
+                root = root.child(page);
+            }
+        } else if self.app.outline {
+            root = root.child(self.render_outline(vw, map_h, cx));
+        } else {
+            root = root.child(self.render_map(vw, map_h, cx));
+        }
+
         if let Some(sheet) = self.render_sheet(vw, vh, bottom, cx) {
             root = root.child(sheet);
+        } else if self.app.note_page_edit().is_some() {
         } else if let Some(note) = self.render_note(bottom, cx) {
             root = root.child(note);
         }
@@ -1755,9 +1979,9 @@ impl MindView {
         let app = &self.app;
         // Claude's answer takes the note's place until Esc.
         if let (Some(reply), None, None) = (&app.ai_reply, app.editing_note(), app.editing_field()) {
-            let mut body = div().flex().flex_col().gap(px(6.)).text_color(c(th().ink));
-            for para in reply.split("\n") {
-                body = body.child(div().child(para.to_string()));
+            let mut body = div().flex().flex_col().gap(px(2.)).text_color(c(th().ink));
+            for l in crate::md::lines(reply, None) {
+                body = body.child(md_line(&l, None, None, 13.0).0);
             }
             return Some(
                 div()
@@ -1805,14 +2029,16 @@ impl MindView {
             Some((name, _)) => format!("FIELD · {}", name.to_uppercase()),
             None => "NOTE".to_string(),
         };
+        let is_field = field.is_some();
         let editing = field.map(|(_, ed)| (id, ed)).or(editing);
+        let vh = self.viewport.1;
+        let body_max = crate::app::note_body_max(vh);
+        let width = if is_field { 400.0 } else { 520.0 };
         let mut panel = div()
             .absolute()
             .left(px(20.))
             .bottom(px(bottom + 16.))
-            .w(px(400.))
-            .max_h(px(260.))
-            .overflow_hidden()
+            .w(px(width))
             .bg(c(th().surface))
             .border_1()
             .border_color(c(th().line))
@@ -1825,24 +2051,146 @@ impl MindView {
             .text_size(px(13.))
             .line_height(px(19.))
             .occlude()
+            // Scrolling a long note must not pan the map behind it.
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(th().muted)).child(label));
-        if let Some((_, ed)) = editing {
+        if is_field {
+            // Field values stay a plain one-line editor.
+            let (_, ed) = editing?;
             panel = panel.border_2().border_color(c(th().branch[0]));
             let (hit, el) = caret_wrap(div().w_full().child(edit_text(&ed, th().branch[0], th().branch[0])), &ed, SANS, 13., FontWeight::NORMAL, 19., Align::Left, cx);
             self.text_hit = Some(hit);
-            panel = panel.child(el);
-            let vh = self.viewport.1;
-            self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(400.), px(120.)));
+            self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 60.0)), gpui::size(px(width), px(44.)));
+            return Some(panel.child(el));
+        }
+        // The note as live-preview Markdown: the caret's line shows its source.
+        let (text, cursor) = match &editing {
+            Some((_, ed)) => (ed.text.clone(), Some(ed.cursor)),
+            None => (n.note.clone(), None),
+        };
+        if editing.is_some() {
+            panel = panel.border_2().border_color(c(th().branch[0]));
+            self.text_rect = Bounds::new(point(px(20.), px(vh - bottom - 16.0 - 120.0)), gpui::size(px(width), px(120.)));
+        }
+        let sel = editing.as_ref().and_then(|(_, ed)| ed.selection());
+        let body = self.note_body(&text, cursor, sel, 13.0, cx).max_h(px(body_max));
+        panel = panel.child(body);
+        Some(panel)
+    }
+
+    /// A note as live-preview Markdown, scrolling to follow the caret.
+    /// `cursor` is set while editing (that line shows its source); a click
+    /// places the caret, or starts editing at that spot.
+    fn note_body(&mut self, text: &str, cursor: Option<usize>, sel: Option<Range<usize>>, base: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lines = crate::md::lines(text, cursor);
+        let active_ix = cursor.map(|c| crate::md::line_index(text, c));
+        let mut body = div().id("note-body").w_full().flex().flex_col().overflow_y_scroll().track_scroll(&self.note_scroll);
+        self.note_lines.clear();
+        for (i, l) in lines.into_iter().enumerate() {
+            let caret = match (active_ix, cursor) {
+                (Some(a), Some(c)) if a == i => Some(l.to_display(c)),
+                _ => None,
+            };
+            // The part of the selection on this line, in display bytes.
+            let line_sel = sel.as_ref().filter(|r| r.start <= l.src.end && r.end >= l.src.start).map(|r| l.to_display(r.start.max(l.src.start))..l.to_display(r.end.min(l.src.end)));
+            let (el, hit) = md_line(&l, caret, line_sel, base);
+            if caret.is_some() {
+                self.text_hit = Some(hit.clone());
+            }
+            self.note_lines.push(NoteLineHit { hit, line: l, caret });
+            body = body.child(el);
+        }
+        if let Some(c) = cursor {
+            let key = (c, text.len());
+            if self.note_followed != Some(key) {
+                self.note_followed = Some(key);
+                if let Some(a) = active_ix {
+                    self.note_scroll.scroll_to_item(a);
+                }
+            }
+            body.cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        this.click_note(ev.position, ev.modifiers.shift, window);
+                        this.note_drag = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                    // Drag to select.
+                    if this.note_drag && ev.pressed_button == Some(MouseButton::Left) {
+                        this.click_note(ev.position, true, window);
+                        cx.notify();
+                    } else {
+                        this.note_drag = false;
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.note_drag = false))
         } else {
-            panel = panel.cursor_pointer().child(div().text_color(c(th().ink)).child(n.note.clone())).on_mouse_down(
+            self.note_followed = None;
+            body.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    // Start editing with the caret where the click landed.
                     this.app.apply(keys::Action::EditNote);
+                    this.click_note(ev.position, false, window);
                     this.after_change(window, cx);
                 }),
-            );
+            )
         }
-        Some(panel)
+    }
+
+    /// The note open full-window (`e`): replaces the map; the bars stay.
+    fn render_note_page(&mut self, vw: f32, vh: f32, bar: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (id, ed) = self.app.note_page_edit().map(|(id, ed)| (id, ed.clone()))?;
+        let title = self.app.doc.get(id).text.clone();
+        let mut path = self.app.breadcrumb();
+        path.pop();
+        let crumb = path.join(" › ");
+        let col_w = (vw - 64.0).clamp(240.0, 760.0);
+        let body = self.note_body(&ed.text, Some(ed.cursor), ed.selection(), 15.0, cx).flex_1().min_h_0().pb(px(if bar { BAR_H + 24.0 } else { 24.0 }));
+        let head = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .pb(px(10.))
+            .mb(px(12.))
+            .border_b_1()
+            .border_color(c(th().line))
+            .child(div().text_size(px(11.)).text_color(c(th().muted)).truncate().child(crumb))
+            .child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).child(if title.trim().is_empty() { "Untitled".to_string() } else { title }))
+            .child(
+                div()
+                    .pt(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(14.))
+                    .text_size(px(11.))
+                    .text_color(c(th().muted))
+                    .children(
+                        [("⌘B", "bold"), ("⌘I", "italic"), ("⌘E", "code"), ("⌘K", "link"), ("⌘1–6", "heading"), ("⌘M", "bullets"), ("⌘O", "numbers"), ("⌘T", "tasks"), ("⌘↩", "check"), ("⇥", "indent"), ("⌥↑↓", "move line"), ("⌘Z", "undo")]
+                            .into_iter()
+                            .map(|(k, what)| div().flex().gap(px(4.)).child(div().font_family(MONO).text_color(c(th().ink)).child(k)).child(what)),
+                    ),
+            );
+        self.text_rect = Bounds::new(point(px((vw - col_w) / 2.0), px(80.)), gpui::size(px(col_w), px(40.)));
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(vw))
+                .h(px(vh))
+                .bg(c(th().ground))
+                .flex()
+                .justify_center()
+                .occlude()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(div().w(px(col_w)).h_full().pt(px(28.)).flex().flex_col().child(head).child(body)),
+        )
     }
 
     fn render_status(&self, vw: f32) -> impl IntoElement {
@@ -1868,6 +2216,7 @@ impl MindView {
         } else {
             match app.mode {
                 Mode::Insert if app.editing_field().is_some() => "Enter down · Tab next column · Esc done".into(),
+                Mode::Insert if app.note_page_edit().is_some() => "Enter new line · Esc back to the map".into(),
                 Mode::Insert if app.editing_note().is_some() => "Enter new line · Esc done".into(),
                 Mode::Insert => "Enter sibling · Tab child · Esc normal".into(),
                 Mode::Palette => match app.palette.as_ref().map(|p| p.kind) {

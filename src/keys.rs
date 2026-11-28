@@ -17,6 +17,8 @@ pub enum Action {
     EditStart,
     EditReplace,
     EditNote,
+    /// Edit the note full-window.
+    EditNotePage,
     Cut,
     Yank,
     Paste { as_child: bool },
@@ -383,6 +385,7 @@ pub static NORMAL: &[(&str, &str, fn() -> Action)] = &[
     ("A", "", || Action::EditEnd),
     ("f2", "", || Action::EditEnd),
     ("I", "Rename, cursor at start", || Action::EditStart),
+    ("e", "Edit note, full window", || Action::EditNotePage),
     ("S", "Replace text", || Action::EditReplace),
     ("c c", "", || Action::EditReplace),
     ("d d", "Cut node and branch", || Action::Cut),
@@ -550,6 +553,7 @@ pub static COMMANDS: &[Command] = &[
     Command { name: "add-sibling", detail: "Add a sibling below the selected node", keys: "Enter", action: || Action::AddSibling { after: true } },
     Command { name: "rename", detail: "Edit the selected node's text", keys: "i", action: || Action::EditEnd },
     Command { name: "note", detail: "Edit the selected node's note", keys: "Space t", action: || Action::EditNote },
+    Command { name: "note page", detail: "Edit the note full-window", keys: "e", action: || Action::EditNotePage },
     Command { name: "delete", detail: "Cut the selected node and its branch", keys: "dd", action: || Action::Cut },
     Command { name: "move-to", detail: "Move the selected branch under another node", keys: "Space m", action: || Action::OpenPalette(PaletteKind::MoveTo) },
     Command { name: "link", detail: "Draw a relationship to another node, or remove one", keys: "Space L", action: || Action::OpenPalette(PaletteKind::LinkTo) },
@@ -661,6 +665,22 @@ pub struct TextEdit {
     pub multiline: bool,
     /// Text being composed by an input method (byte range), shown underlined.
     pub marked: Option<std::ops::Range<usize>>,
+    /// Other end of the selection (notes only); the selection runs from
+    /// here to `cursor`.
+    pub anchor: Option<usize>,
+    /// Undo and redo snapshots (text, cursor) for this editing session.
+    history: Vec<(String, usize)>,
+    future: Vec<(String, usize)>,
+    /// What the last snapshot was for, so a run of typing undoes as one.
+    last_snap: Snap,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Snap {
+    #[default]
+    Other,
+    Typing,
+    Deleting,
 }
 
 pub enum EditOutcome {
@@ -678,13 +698,82 @@ pub enum EditOutcome {
 
 impl TextEdit {
     pub fn new(text: &str, at_end: bool, multiline: bool) -> Self {
-        TextEdit { text: text.to_string(), cursor: if at_end { text.len() } else { 0 }, multiline, marked: None }
+        TextEdit { text: text.to_string(), cursor: if at_end { text.len() } else { 0 }, multiline, ..Default::default() }
     }
 
-    fn prev(&self) -> usize {
+    /// The selected byte range, if anything is selected.
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let a = self.anchor.filter(|a| *a != self.cursor)?;
+        Some(a.min(self.cursor)..a.max(self.cursor))
+    }
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection().map(|r| self.text[r].to_string())
+    }
+    /// Remove the selection; false when nothing was selected.
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(r) = self.selection() else { return false };
+        self.snap(Snap::Deleting);
+        self.text.replace_range(r.clone(), "");
+        self.cursor = r.start;
+        self.anchor = None;
+        true
+    }
+
+    /// Record the state before a change. Consecutive changes of the same
+    /// kind (typing, deleting) share one snapshot.
+    pub(crate) fn snap(&mut self, kind: Snap) {
+        if kind == Snap::Other || kind != self.last_snap || self.history.is_empty() {
+            self.history.push((self.text.clone(), self.cursor));
+            if self.history.len() > 300 {
+                self.history.remove(0);
+            }
+        }
+        self.future.clear();
+        self.last_snap = kind;
+    }
+    fn undo(&mut self) -> bool {
+        let Some((t, c)) = self.history.pop() else { return false };
+        self.future.push((std::mem::replace(&mut self.text, t), self.cursor));
+        self.cursor = c.min(self.text.len());
+        self.anchor = None;
+        self.last_snap = Snap::Other;
+        true
+    }
+    fn redo(&mut self) -> bool {
+        let Some((t, c)) = self.future.pop() else { return false };
+        self.history.push((std::mem::replace(&mut self.text, t), self.cursor));
+        self.cursor = c.min(self.text.len());
+        self.anchor = None;
+        self.last_snap = Snap::Other;
+        true
+    }
+
+    /// Move the caret by a movement key (`key` without any `shift-`);
+    /// false if `key` is not a movement.
+    fn movement(&mut self, key: &str) -> bool {
+        let to = match key {
+            "left" => self.prev(),
+            "right" => self.next(),
+            "alt-left" | "ctrl-left" => self.word_left(),
+            "alt-right" | "ctrl-right" => self.word_right(),
+            "up" if self.multiline => self.vertical(-1),
+            "down" if self.multiline => self.vertical(1),
+            "home" | "cmd-left" | "ctrl-a" if self.multiline => self.line_start(),
+            "end" | "cmd-right" | "ctrl-e" if self.multiline => self.line_end(),
+            "cmd-up" if self.multiline => 0,
+            "cmd-down" if self.multiline => self.text.len(),
+            "home" | "cmd-left" | "ctrl-a" => 0,
+            "end" | "cmd-right" | "ctrl-e" => self.text.len(),
+            _ => return false,
+        };
+        self.cursor = to;
+        true
+    }
+
+    pub(crate) fn prev(&self) -> usize {
         self.text[..self.cursor].char_indices().next_back().map(|(i, _)| i).unwrap_or(0)
     }
-    fn next(&self) -> usize {
+    pub(crate) fn next(&self) -> usize {
         self.text[self.cursor..].chars().next().map(|c| self.cursor + c.len_utf8()).unwrap_or(self.cursor)
     }
     fn word_left(&self) -> usize {
@@ -703,9 +792,66 @@ impl TextEdit {
         self.cursor + skip_ws + w
     }
 
+    pub(crate) fn line_start(&self) -> usize {
+        self.text[..self.cursor].rfind('\n').map(|i| i + 1).unwrap_or(0)
+    }
+    pub(crate) fn line_end(&self) -> usize {
+        self.text[self.cursor..].find('\n').map(|i| self.cursor + i).unwrap_or(self.text.len())
+    }
+
+    /// Same column (in characters) on the line above (`-1`) or below (`1`);
+    /// past the first or last line, the start or end of the text.
+    fn vertical(&self, dir: i32) -> usize {
+        let start = self.line_start();
+        let col = self.text[start..self.cursor].chars().count();
+        let target = if dir < 0 {
+            if start == 0 {
+                return 0;
+            }
+            self.text[..start - 1].rfind('\n').map(|i| i + 1).unwrap_or(0)
+        } else {
+            let end = self.line_end();
+            if end == self.text.len() {
+                return end;
+            }
+            end + 1
+        };
+        let line = &self.text[target..];
+        let line = &line[..line.find('\n').unwrap_or(line.len())];
+        target + line.char_indices().nth(col).map(|(i, _)| i).unwrap_or(line.len())
+    }
+
+    /// Enter in a note: a new line that carries on a list or quote. On an
+    /// item with nothing after its marker, Enter ends the list instead.
+    fn newline(&mut self) {
+        let start = self.line_start();
+        let line = &self.text[start..self.line_end()];
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let t = &line[indent..];
+        let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let marker: Option<String> = if let Some(m) = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "- ", "* ", "+ ", "> "].iter().find(|m| t.starts_with(**m)) {
+            Some(m.replace("[x]", "[ ]").replace("[X]", "[ ]"))
+        } else if (1..=9).contains(&digits) && (t[digits..].starts_with(". ") || t[digits..].starts_with(") ")) {
+            let n: u64 = t[..digits].parse().unwrap_or(0);
+            Some(format!("{}{} ", n + 1, &t[digits..digits + 1]))
+        } else {
+            None
+        };
+        let Some(marker) = marker else { return self.insert("\n") };
+        let own = if t.starts_with(|c: char| c.is_ascii_digit()) { digits + 2 } else { marker.len() };
+        if t.len() <= own && self.cursor == self.line_end() {
+            // Empty item: drop the marker and leave the list.
+            self.snap(Snap::Other);
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+            return;
+        }
+        self.insert(&format!("\n{}{marker}", " ".repeat(indent)));
+    }
+
     /// Insert at the cursor (replacing any composition in progress).
     pub fn insert(&mut self, s: &str) {
-        let range = self.marked.take().unwrap_or(self.cursor..self.cursor);
+        let range = self.marked.take().or(self.selection()).unwrap_or(self.cursor..self.cursor);
         self.replace(range, s, false);
     }
 
@@ -714,6 +860,9 @@ impl TextEdit {
         let s: String = if self.multiline { s.to_string() } else { s.replace(['\n', '\r'], " ") };
         let start = range.start.min(self.text.len());
         let end = range.end.clamp(start, self.text.len());
+        let typing = start == end && s.chars().count() == 1 && !s.chars().all(char::is_whitespace);
+        self.snap(if typing { Snap::Typing } else { Snap::Other });
+        self.anchor = None;
         self.text.replace_range(start..end, &s);
         self.cursor = start + s.len();
         self.marked = if mark && !s.is_empty() { Some(start..start + s.len()) } else { None };
@@ -743,10 +892,45 @@ impl TextEdit {
     /// `key` is a normalized token.
     pub fn key(&mut self, key: &str) -> EditOutcome {
         self.marked = None;
+        // Shift with a movement key extends the selection (notes only).
+        let plain = key.replacen("shift-", "", 1);
+        if self.multiline && plain != key {
+            let before = self.cursor;
+            let anchor = self.anchor;
+            if self.movement(&plain) {
+                self.anchor = Some(anchor.unwrap_or(before));
+                return EditOutcome::Moved;
+            }
+        }
+        if self.multiline && self.md_key(key) {
+            return EditOutcome::Changed;
+        }
         match key {
             "escape" => return EditOutcome::Commit,
+            "cmd-z" => return if self.undo() { EditOutcome::Changed } else { EditOutcome::Moved },
+            "cmd-shift-z" => return if self.redo() { EditOutcome::Changed } else { EditOutcome::Moved },
+            "cmd-a" if self.multiline => {
+                self.anchor = Some(0);
+                self.cursor = self.text.len();
+                return EditOutcome::Moved;
+            }
             "enter" if self.multiline => {
+                self.delete_selection();
+                self.newline();
+                return EditOutcome::Changed;
+            }
+            "shift-enter" if self.multiline => {
                 self.insert("\n");
+                return EditOutcome::Changed;
+            }
+            "backspace" | "shift-backspace" | "delete" | "alt-backspace" | "ctrl-w" | "ctrl-backspace" | "cmd-backspace" | "ctrl-u" if self.delete_selection() => {
+                return EditOutcome::Changed;
+            }
+            "cmd-backspace" | "ctrl-u" if self.multiline => {
+                let s = if self.cursor == self.line_start() { self.prev() } else { self.line_start() };
+                self.snap(Snap::Other);
+                self.text.replace_range(s..self.cursor, "");
+                self.cursor = s;
                 return EditOutcome::Changed;
             }
             "enter" | "shift-enter" => return EditOutcome::CommitSibling,
@@ -756,41 +940,98 @@ impl TextEdit {
                     return EditOutcome::Moved;
                 }
                 let p = self.prev();
+                self.snap(Snap::Deleting);
                 self.text.replace_range(p..self.cursor, "");
                 self.cursor = p;
                 return EditOutcome::Changed;
             }
             "alt-backspace" | "ctrl-w" | "ctrl-backspace" => {
                 let p = self.word_left();
+                self.snap(Snap::Other);
                 self.text.replace_range(p..self.cursor, "");
                 self.cursor = p;
                 return EditOutcome::Changed;
             }
             "cmd-backspace" | "ctrl-u" => {
+                self.snap(Snap::Other);
                 self.text.replace_range(..self.cursor, "");
                 self.cursor = 0;
                 return EditOutcome::Changed;
             }
             "delete" => {
                 let n = self.next();
+                self.snap(Snap::Deleting);
                 self.text.replace_range(self.cursor..n, "");
                 return EditOutcome::Changed;
             }
-            "left" => self.cursor = self.prev(),
-            "right" => self.cursor = self.next(),
-            "alt-left" | "ctrl-left" => self.cursor = self.word_left(),
-            "alt-right" | "ctrl-right" => self.cursor = self.word_right(),
-            "home" | "cmd-left" | "ctrl-a" => self.cursor = 0,
-            "end" | "cmd-right" | "ctrl-e" => self.cursor = self.text.len(),
-            _ => return EditOutcome::Ignored,
+            _ => {}
         }
-        EditOutcome::Moved
+        // A plain movement: collapse any selection to the side moved toward.
+        if let Some(r) = self.selection() {
+            match key {
+                "left" | "up" => {
+                    self.cursor = r.start;
+                    self.anchor = None;
+                    return EditOutcome::Moved;
+                }
+                "right" | "down" => {
+                    self.cursor = r.end;
+                    self.anchor = None;
+                    return EditOutcome::Moved;
+                }
+                _ => {}
+            }
+        }
+        if self.movement(key) {
+            self.anchor = None;
+            return EditOutcome::Moved;
+        }
+        EditOutcome::Ignored
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_editing_moves_by_line_and_continues_lists() {
+        let mut e = TextEdit::new("abc\nde\nfghij", false, true);
+        e.cursor = 2;
+        e.key("down");
+        assert_eq!(e.cursor, 6); // end of "de"
+        e.key("down");
+        assert_eq!(&e.text[e.cursor..], "hij");
+        e.key("up");
+        e.key("up");
+        assert_eq!(e.cursor, 2);
+        e.key("up");
+        assert_eq!(e.cursor, 0);
+        e.cursor = 5;
+        e.key("end");
+        assert_eq!(e.cursor, 6);
+        e.key("home");
+        assert_eq!(e.cursor, 4);
+
+        let mut e = TextEdit::new("- one", true, true);
+        e.key("enter");
+        assert_eq!(e.text, "- one\n- ");
+        e.key("enter");
+        assert_eq!(e.text, "- one\n");
+        let mut e = TextEdit::new("  9. nine", true, true);
+        e.key("enter");
+        assert_eq!(e.text, "  9. nine\n  10. ");
+        let mut e = TextEdit::new("- [x] done", true, true);
+        e.key("enter");
+        assert_eq!(e.text, "- [x] done\n- [ ] ");
+        let mut e = TextEdit::new("plain", true, true);
+        e.key("enter");
+        e.key("shift-enter");
+        assert_eq!(e.text, "plain\n\n");
+        // Titles are single-line and unchanged.
+        let mut e = TextEdit::new("- title", true, false);
+        assert!(matches!(e.key("enter"), EditOutcome::CommitSibling));
+    }
 
     #[test]
     fn single_keys_and_sequences() {
