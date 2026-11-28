@@ -183,8 +183,13 @@ pub struct App {
     pub new_window: Option<Option<PathBuf>>,
     /// Where `g f` came from, for `Ctrl-O`: map (None: never saved) and node id.
     jumps: Vec<(Option<PathBuf>, String)>,
-    /// Links into this map from other maps, found when it opened.
+    /// Links into this map from other maps, kept current by `tick`.
     backlinks: Vec<doc::Backlink>,
+    /// Per other map: (modified time, size) when read, and its links into
+    /// `bl_for`. Only maps whose file changed are read again.
+    bl_cache: std::collections::HashMap<PathBuf, BacklinkCache>,
+    bl_for: Option<PathBuf>,
+    bl_checked: Option<Instant>,
     /// Files and URLs handed to the system to open (tests read this; the
     /// real opening is skipped under test).
     pub opened: Vec<String>,
@@ -288,6 +293,11 @@ pub struct VisualJob {
 }
 
 const AUTOSAVE_AFTER: Duration = Duration::from_millis(1200);
+/// A map's (modified time, size) when last read, and its links into the open map.
+type BacklinkCache = (Option<(SystemTime, u64)>, Vec<doc::Backlink>);
+
+/// How often other maps are checked for new or removed links into this one.
+const BACKLINKS_EVERY: Duration = Duration::from_secs(2);
 const MESSAGE_FOR: Duration = Duration::from_secs(4);
 const UNDO_LIMIT: usize = 300;
 
@@ -543,6 +553,9 @@ impl App {
             new_window: None,
             jumps: vec![],
             backlinks: vec![],
+            bl_cache: Default::default(),
+            bl_for: None,
+            bl_checked: None,
             opened: vec![],
             visual_job: None,
             config_dir,
@@ -1787,6 +1800,10 @@ impl App {
                 self.message = None;
             }
         }
+        if self.bl_checked.is_none_or(|t| now.duration_since(t) >= BACKLINKS_EVERY) {
+            self.bl_checked = Some(now);
+            self.scan_backlinks();
+        }
         let Some(p) = self.path.clone() else { return };
         let disk = mtime(&p);
         if disk.is_some() && disk != self.disk_mtime && self.disk_mtime.is_some() {
@@ -1860,17 +1877,41 @@ impl App {
         out
     }
 
-    /// Look through nearby and recent maps for links into this one.
+    /// Look through nearby and recent maps for links into this one. Maps
+    /// whose file has not changed since the last look are not read again.
     fn scan_backlinks(&mut self) {
-        self.backlinks.clear();
-        let Some(here) = self.path.clone() else { return };
+        let Some(here) = self.path.clone() else {
+            self.backlinks.clear();
+            self.bl_cache.clear();
+            self.bl_for = None;
+            return;
+        };
+        if self.bl_for.as_ref() != Some(&here) {
+            self.bl_cache.clear();
+            self.bl_for = Some(here.clone());
+        }
         let (mut maps, _) = doc::nearby(&here);
         for r in &self.recent {
             if !maps.contains(r) && r.is_file() {
                 maps.push(r.clone());
             }
         }
-        self.backlinks = doc::backlinks_from(&maps, &here);
+        maps.retain(|m| *m != here);
+        maps.truncate(200);
+        let stamp = |m: &Path| std::fs::metadata(m).ok().and_then(|md| Some((md.modified().ok()?, md.len())));
+        let mut cache = std::collections::HashMap::new();
+        for m in maps {
+            let now = stamp(&m);
+            let entry = match self.bl_cache.remove(&m) {
+                Some((was, links)) if was.is_some() && was == now => (was, links),
+                _ => (now, Doc::load(&m).map(|d| doc::backlinks_in(&d, &m, &here)).unwrap_or_default()),
+            };
+            cache.insert(m, entry);
+        }
+        self.bl_cache = cache;
+        let mut from: Vec<&PathBuf> = self.bl_cache.keys().collect();
+        from.sort();
+        self.backlinks = from.into_iter().flat_map(|m| self.bl_cache[m].1.clone()).collect();
     }
 
     /// What links to `id`: nodes in other maps, and in this map by a ref
@@ -2848,6 +2889,17 @@ mod tests {
         a.select(a.doc.root);
         k(&mut a, "g b");
         assert_eq!(a.doc.get(a.selected).uid, "b2");
+        // Backlinks keep up with other maps changing while this one is open.
+        assert_eq!(a.path.as_deref(), Some(d.join("sub/b.mind").as_path()));
+        std::fs::write(d.join("sub/c.mind"), r#"{"format":"mindproject/1","root":{"id":"c0","text":"Gamma","refs":[{"to":"b.mind#b1"}]}}"#).unwrap();
+        let t0 = Instant::now();
+        a.tick(t0 + Duration::from_secs(60));
+        assert_eq!(a.backlinks_of(a.find_uid("b1").unwrap()).iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), vec!["Gamma"]);
+        std::fs::write(d.join("sub/c.mind"), r#"{"format":"mindproject/1","root":{"id":"c0","text":"Gamma, unlinked"}}"#).unwrap();
+        a.tick(t0 + Duration::from_secs(61));
+        assert_eq!(a.backlinks_of(a.find_uid("b1").unwrap()).len(), 1, "too soon: not checked again yet");
+        a.tick(t0 + Duration::from_secs(63));
+        assert!(a.backlinks_of(a.find_uid("b1").unwrap()).is_empty(), "the removed link is gone");
         // And from b, linking back to a shows up in a's backlinks once a reopens.
         k(&mut a, "space L");
         typ(&mut a, "also here");

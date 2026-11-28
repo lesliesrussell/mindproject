@@ -358,6 +358,8 @@ pub fn backlinks_in(doc: &Doc, doc_path: &Path, target: &Path) -> Vec<Backlink> 
 }
 
 /// Links into the map at `target` from the maps in `maps` (not itself).
+/// mindctl uses this; the app keeps a per-file cache instead.
+#[allow(dead_code)]
 pub fn backlinks_from(maps: &[PathBuf], target: &Path) -> Vec<Backlink> {
     let mut out = vec![];
     for m in maps.iter().take(200) {

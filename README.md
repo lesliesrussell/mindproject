@@ -144,8 +144,10 @@ times as you followed. `g f` also follows an ordinary link to another node in th
 `Space L` on the same target again removes the link. Paths are stored relative to the map's
 folder, so a folder of maps can be moved or synced as a whole.
 
-**Backlinks**, as in Obsidian: when a map opens, mind looks through the same maps (this folder
-tree and recent maps) for links into it. Select a node and the panel at the bottom lists
+**Backlinks**, as in Obsidian: mind looks through the same maps (this folder tree and recent
+maps) for links into the open map, and keeps looking every couple of seconds, so a link added or
+removed in another map (in another window, by mindctl, or by sync) shows up here on its own. Only
+maps whose file changed are read again. Select a node and the panel at the bottom lists
 **Linked from**: every node, here or in another map, that links to it (links to the map as a whole
 count for its root). Click one, or press `g b`, to go there; with several, `g b` asks which.
 `Ctrl-O` comes back. The full-window note (`e`) shows the node's links and backlinks under the note.
