@@ -268,7 +268,8 @@ fn key_label(k: &str) -> String {
                 .map(|p| match p {
                     "ctrl" => "Ctrl".to_string(),
                     "alt" => "Alt".to_string(),
-                    "cmd" => "Cmd".to_string(),
+                    "cmd" if cfg!(target_os = "macos") => "Cmd".to_string(),
+                    "cmd" => "Ctrl".to_string(),
                     "shift" => "Shift".to_string(),
                     "enter" => "Enter".to_string(),
                     "tab" => "Tab".to_string(),
@@ -427,7 +428,10 @@ impl MindView {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let tok = normalize(&ev.keystroke);
+        let mut tok = normalize(&ev.keystroke);
+        if !cfg!(target_os = "macos") {
+            tok = keys::pc_keys(&tok, self.app.mode != Mode::Normal);
+        }
         if std::env::var_os("MIND_DEBUG_KEYS").is_some() {
             eprintln!("key {:?} char {:?} mods {:?} -> {tok:?}", ev.keystroke.key, ev.keystroke.key_char, ev.keystroke.modifiers);
         }
@@ -2268,8 +2272,12 @@ impl MindView {
                     .text_size(px(11.))
                     .text_color(c(th().muted))
                     .children(
-                        [("⌘B", "bold"), ("⌘I", "italic"), ("⌘E", "code"), ("⌘K", "link"), ("⌘1–6", "heading"), ("⌘M", "bullets"), ("⌘O", "numbers"), ("⌘T", "tasks"), ("⌘↩", "check"), ("⇥", "indent"), ("⌥↑↓", "move line"), ("⌘Z", "undo")]
-                            .into_iter()
+                        if cfg!(target_os = "macos") {
+                            [("⌘B", "bold"), ("⌘I", "italic"), ("⌘E", "code"), ("⌘K", "link"), ("⌘1–6", "heading"), ("⌘M", "bullets"), ("⌘O", "numbers"), ("⌘T", "tasks"), ("⌘↩", "check"), ("⇥", "indent"), ("⌥↑↓", "move line"), ("⌘Z", "undo")]
+                        } else {
+                            [("Ctrl+B", "bold"), ("Ctrl+I", "italic"), ("Ctrl+E", "code"), ("Ctrl+K", "link"), ("Ctrl+1–6", "heading"), ("Ctrl+M", "bullets"), ("Ctrl+O", "numbers"), ("Ctrl+T", "tasks"), ("Ctrl+Enter", "check"), ("Tab", "indent"), ("Alt+↑↓", "move line"), ("Ctrl+Z", "undo")]
+                        }
+                        .into_iter()
                             .map(|(k, what)| div().flex().gap(px(4.)).child(div().font_family(MONO).text_color(c(th().ink)).child(k)).child(what)),
                     ),
             );

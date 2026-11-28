@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mind — keyboard-first mind maps</title>
+<meta name="description" content="Mind maps and diagrams you drive from the keyboard. Thirteen map types, Markdown notes, links between maps. For Windows and the Mac.">
+<meta property="og:title" content="mind — keyboard-first mind maps">
+<meta property="og:description" content="Mind maps and diagrams you drive from the keyboard. For Windows and the Mac.">
+<meta property="og:image" content="screenshots/normal.png">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:ital,wght@0,400..700;1,400..700&family=Fraunces:ital,opsz,wght@1,9..144,300..600&display=swap" rel="stylesheet">
+<style>
+/* House style, Bible No. 00: Zorn palette, hairlines, one focal point. */
+html{overflow-x:clip}
+:root{
+  color-scheme:light dark;
+  --ochre:#c8963e; --vermilion:#c2361f; --black:#1e1b18; --white:#f6f1e7;
+  --ground:light-dark(var(--white),var(--black));
+  --ink:light-dark(var(--black),var(--white));
+  --muted:color-mix(in oklab,var(--ink) 64%,var(--ground));
+  --hair:color-mix(in oklab,var(--ink) 16%,var(--ground));
+  --wash:color-mix(in oklab,var(--ochre) 12%,var(--ground));
+  --action:light-dark(var(--vermilion),#e0614a);
+  --action-hover:color-mix(in oklab,var(--action) 82%,var(--ink));
+  --on-action:light-dark(var(--white),var(--black));
+  --sans:"Familjen Grotesk","Helvetica Neue",Arial,sans-serif;
+  --serif:"Fraunces",Georgia,serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --t-xs:clamp(12px,.72rem + .1vw,13px);
+  --t-s:clamp(15px,.9rem + .1vw,16px);
+  --t-m:clamp(17px,1rem + .2vw,19px);
+  --t-l:clamp(22px,1.2rem + .9vw,30px);
+  --t-xl:clamp(34px,1.6rem + 3vw,64px);
+  --t-xxl:clamp(56px,2rem + 9vw,168px);
+  --ease:cubic-bezier(.2,.7,.2,1);
+  --fast:160ms; --slow:420ms;
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 var(--t-m)/1.6 var(--sans);font-optical-sizing:auto;-webkit-font-smoothing:antialiased;overflow-x:clip;transition:background-color var(--slow) var(--ease),color var(--slow) var(--ease)}
+::selection{background:color-mix(in oklab,var(--ochre) 45%,var(--ground))}
+a{color:inherit;text-decoration:underline;text-decoration-color:var(--action);text-decoration-thickness:2px;text-underline-offset:.22em;transition:text-decoration-color var(--fast) var(--ease),color var(--fast) var(--ease)}
+a:hover{color:var(--action)}
+:focus-visible{outline:2px solid var(--action);outline-offset:4px}
+.label{font:600 var(--t-xs)/1.2 var(--sans);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.meta{font:var(--t-xs)/1.5 var(--mono);color:var(--muted)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(4vw,16px)}
+img{display:block;max-width:100%;height:auto}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) img{filter:brightness(.92)}}
+:root[data-theme=dark] img{filter:brightness(.92)}
+
+/* top bar */
+.bar{position:sticky;top:0;z-index:10;background:color-mix(in oklab,var(--ground) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--hair)}
+.bar .wrap{display:flex;align-items:center;gap:20px;min-height:56px}
+.bar .home{font:700 var(--t-s)/1 var(--sans);text-decoration:none;letter-spacing:-.01em}
+.bar .home span{color:var(--ochre);font:italic 300 1.1em/1 var(--serif)}
+.bar nav{display:flex;gap:2px;overflow-x:auto;flex:1;scrollbar-width:none}
+.bar nav a{flex:none;text-decoration:none;font:500 var(--t-s)/1 var(--sans);color:var(--muted);padding:10px}
+.bar nav a:hover,.bar nav a[aria-current]{color:var(--ink)}
+.theme{display:flex;border:1px solid var(--hair);flex:none}
+.theme button{font:600 var(--t-xs)/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;background:none;color:var(--muted);border:0;padding:9px 10px;cursor:pointer;transition:background-color var(--fast) var(--ease),color var(--fast) var(--ease)}
+.theme button[aria-pressed=true]{background:var(--ink);color:var(--ground)}
+
+/* hero */
+.hero{padding-top:clamp(48px,8vw,120px)}
+.hero .label{display:block;margin-bottom:20px}
+h1{font:700 var(--t-xxl)/.86 var(--sans);letter-spacing:-.045em;margin:0}
+h1 em{font:italic 300 1em/.86 var(--serif);letter-spacing:-.02em;color:var(--action)}
+.intro{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(24px,5vw,80px);align-items:end}
+.intro .aside{display:grid;gap:24px;padding-bottom:12px}
+.intro p{margin:0;font-size:var(--t-l);line-height:1.35;letter-spacing:-.01em;max-width:30ch}
+.get{display:grid;gap:12px}
+.shot{margin-top:clamp(36px,5vw,64px);border-top:1px solid var(--hair);padding-top:12px}
+.shot .head{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px}
+.shot img{outline:1px solid var(--hair);outline-offset:-1px}
+
+/* buttons */
+.btns{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.btn{font:600 var(--t-s)/1 var(--sans);letter-spacing:-.005em;border:1px solid transparent;padding:14px 22px;min-height:44px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:10px;transition:background-color var(--fast) var(--ease),color var(--fast) var(--ease),border-color var(--fast) var(--ease),transform var(--fast) var(--ease)}
+.btn .arr{transition:transform var(--fast) var(--ease)}
+.btn:hover .arr{transform:translateY(3px)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--action);color:var(--on-action)}
+.btn-primary:hover{background:var(--action-hover);color:var(--on-action)}
+.btn-secondary{background:none;color:var(--ink);border-color:var(--ink)}
+.btn-secondary:hover{background:var(--ink);color:var(--ground)}
+
+/* sections */
+section{padding:clamp(64px,9vw,136px) 0;border-top:1px solid var(--hair)}
+.sh{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.2fr);gap:clamp(20px,4vw,64px);margin-bottom:clamp(28px,4vw,56px);align-items:baseline}
+.sh .num{font:italic 300 var(--t-xl)/1 var(--serif);color:var(--ochre)}
+h2{font:700 var(--t-xl)/.98 var(--sans);letter-spacing:-.035em;margin:0;max-width:16ch}
+h3{font:600 var(--t-l)/1.15 var(--sans);letter-spacing:-.02em;margin:0 0 10px}
+.body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.2fr);gap:clamp(20px,4vw,64px)}
+.body > .side{color:var(--muted);font-size:var(--t-s)}
+.prose{max-width:62ch}
+.prose p:first-child{margin-top:0}
+code{font:.86em var(--mono);background:var(--wash);padding:1px 5px}
+pre{font:13.5px/1.6 var(--mono);background:color-mix(in oklab,var(--ink) 94%,var(--ground));color:var(--ground);padding:24px;overflow-x:auto;margin:0}
+pre code{background:none;padding:0;font-size:inherit}
+pre .c{color:color-mix(in oklab,var(--ground) 55%,var(--ink))}
+
+/* download panels */
+.platforms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:4px}
+.platform{background:var(--wash);padding:28px;display:flex;flex-direction:column;gap:20px}
+.platform h3{margin:0}
+.platform ol{margin:0;padding-left:1.2em;font-size:var(--t-s)}
+.platform ol li{padding:4px 0}
+.platform .meta{margin:0}
+
+/* features */
+.features{list-style:none;margin:0;padding:0;counter-reset:p;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0 40px}
+.features li{counter-increment:p;padding:22px 0 26px;border-top:1px solid var(--hair)}
+.features li::before{content:counter(p,decimal-leading-zero);font:italic 300 var(--t-l)/1 var(--serif);color:var(--ochre);display:block;margin-bottom:12px}
+.features p{margin:0;color:var(--muted)}
+
+/* gallery: panel grid, even 4px gutters */
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:4px}
+.gallery figure{margin:0;background:var(--wash);padding:12px 12px 14px;display:grid;gap:10px;align-content:start}
+.gallery img{outline:1px solid var(--hair);outline-offset:-1px;transition:transform var(--fast) var(--ease)}
+.gallery figure:hover img{transform:translateY(-3px)}
+.gallery figcaption{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.gallery figcaption b{font:600 var(--t-s)/1.2 var(--sans)}
+
+/* keys table */
+table{width:100%;border-collapse:collapse;font-size:var(--t-s)}
+th{font:600 var(--t-xs)/1.2 var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--ink)}
+td{padding:12px 12px 12px 0;border-bottom:1px solid var(--hair);vertical-align:top}
+td.k{font:var(--t-xs)/1.5 var(--mono);white-space:nowrap}
+:root:not(.is-mac) .only-mac, :root.is-mac .only-pc{opacity:.5}
+
+footer{border-top:1px solid var(--ink);padding:28px 0 48px}
+footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+@supports (animation-timeline: view()){
+  .reveal{animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 35%}
+  @keyframes rise{from{opacity:0;translate:0 28px}}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+@media (max-width:760px){
+  .intro,.sh,.body{grid-template-columns:1fr}
+  .bar .home{display:none}
+  table{font-size:14px}
+  td.k{white-space:normal}
+}
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="home" href="#top">mind <span>0.6</span></a>
+    <nav aria-label="Sections">
+      <a href="#download">Download</a><a href="#what">What it does</a><a href="#maps">Map types</a><a href="#keys">Keys</a><a href="#mindctl">mindctl</a><a href="https://github.com/lesliesrussell/mindproject">Source</a>
+    </nav>
+    <div class="theme" role="group" aria-label="Color theme">
+      <button type="button" data-t="auto" aria-pressed="true">Auto</button><button type="button" data-t="light" aria-pressed="false">Light</button><button type="button" data-t="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+<div class="wrap hero">
+  <span class="label">Keyboard-first mind maps · <span data-version>Version 0.6</span></span>
+  <div class="intro">
+    <h1>Think in<br><em>branches</em></h1>
+    <div class="aside">
+      <p>Mind maps and diagrams you drive from the keyboard. Thirteen ways to draw a tree, Markdown notes, links between maps.</p>
+      <div class="get">
+        <div class="btns" id="get">
+          <a class="btn btn-primary" data-os="win" href="https://github.com/lesliesrussell/mindproject/releases/latest/download/mind-windows-x64.zip">Download for Windows <span class="arr" aria-hidden="true">↓</span></a>
+          <a class="btn btn-secondary" data-os="mac" href="https://github.com/lesliesrussell/mindproject/releases/latest/download/mind-mac.dmg">Download for Mac <span class="arr" aria-hidden="true">↓</span></a>
+        </div>
+        <span class="meta">Free · Windows 10 and 11 (64-bit) · macOS on Apple Silicon and Intel · <a href="#download">First-open steps</a></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="shot">
+    <div class="head"><span class="label">A mind map in mind</span><span class="meta">Every action has a key. The mouse is a second way in.</span></div>
+    <img src="screenshots/normal.png" width="1280" height="800" alt="A mind map titled Mindmap app v0.1 with branches for editing, navigation, storage, layout and export, and the status line at the bottom.">
+  </div>
+</div>
+
+<section id="download" class="reveal">
+  <div class="wrap">
+    <div class="sh"><span class="num">00</span><h2>Download</h2></div>
+    <div class="body">
+      <div class="side">mind is built without code-signing certificates, so Windows and macOS each ask once before the first start. The steps are below. Every build comes from the source on GitHub, by GitHub's own build machines.</div>
+      <div>
+        <div class="platforms">
+          <div class="platform">
+            <span class="label">Windows 10 and 11</span>
+            <h3>mind-windows-x64.zip</h3>
+            <ol>
+              <li>Unzip the folder anywhere, for example into Documents.</li>
+              <li>Double-click <code>mind.exe</code>.</li>
+              <li>If Windows says it protected your PC: click <b>More info</b>, then <b>Run anyway</b>. Once only.</li>
+            </ol>
+            <p class="meta">Keep the <code>examples</code> folder next to mind.exe. Ctrl does what Cmd does on the Mac.</p>
+            <div class="btns"><a class="btn btn-secondary" data-os="win" href="https://github.com/lesliesrussell/mindproject/releases/latest/download/mind-windows-x64.zip">Download the zip <span class="arr" aria-hidden="true">↓</span></a></div>
+          </div>
+          <div class="platform">
+            <span class="label">macOS, Apple Silicon and Intel</span>
+            <h3>mind-mac.dmg</h3>
+            <ol>
+              <li>Open the disk image and drag mind to Applications.</li>
+              <li>Open mind. When macOS says it can't verify the app, click <b>Done</b>.</li>
+              <li>In <b>System Settings › Privacy &amp; Security</b>, click <b>Open Anyway</b>. Once only.</li>
+            </ol>
+            <p class="meta">macOS 14 and earlier: Control-click mind, choose Open, then Open.</p>
+            <div class="btns"><a class="btn btn-secondary" data-os="mac" href="https://github.com/lesliesrussell/mindproject/releases/latest/download/mind-mac.dmg">Download the disk image <span class="arr" aria-hidden="true">↓</span></a></div>
+          </div>
+        </div>
+        <p class="meta" style="margin-top:16px"><span data-release>Latest release</span> · <a href="https://github.com/lesliesrussell/mindproject/releases">All releases and checksums</a> · Build from source: <code>cargo build --release</code></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="what" class="reveal">
+  <div class="wrap">
+    <div class="sh"><span class="num">01</span><h2>What it does</h2></div>
+    <ol class="features">
+      <li><h3>Keys first</h3><p>Vim-style modes: move with h j k l, add with Tab and Enter. Space shows the keys that come next; : opens every command.</p></li>
+      <li><h3>One tree, many drawings</h3><p>Switch a map between thirteen types at any time. The tree stays the same, so nothing is lost by trying a different view.</p></li>
+      <li><h3>Notes in Markdown</h3><p>Every node can carry a note, styled as you type with the markup hidden off the current line. Press e for a full-window page.</p></li>
+      <li><h3>Links between maps</h3><p>Link a node to a node in another map, a file or a web page. g f follows it, Ctrl-O comes back, and every node lists its backlinks.</p></li>
+      <li><h3>Plain files</h3><p>Maps are readable JSON, one file each, saved atomically and autosaved. Export to Markdown, OPML, Word, RTF, SVG, PNG and PDF.</p></li>
+      <li><h3>Built for AI too</h3><p>mindctl reads and edits maps as compact text for scripts and AI assistants. Space q asks Claude about a node, where Claude is set up.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section id="maps" class="reveal">
+  <div class="wrap">
+    <div class="sh"><span class="num">02</span><h2>Thirteen ways to draw a tree</h2></div>
+    <div class="gallery">
+      <figure><img loading="lazy" src="screenshots/normal.png" width="1280" height="800" alt="Mind map with branches on both sides of the root"><figcaption><b>Mind map</b><span class="meta">Space l b</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/org-chart.png" width="1280" height="800" alt="Org chart: the tree drawn top down"><figcaption><b>Org chart</b><span class="meta">Space l o</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/timeline.png" width="1280" height="800" alt="Timeline with events along a line"><figcaption><b>Timeline</b><span class="meta">Space l t</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/fishbone.png" width="1280" height="800" alt="Fishbone cause-and-effect diagram"><figcaption><b>Fishbone</b><span class="meta">Space l f</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/board.png" width="1280" height="800" alt="Board with To do, In progress and Done columns"><figcaption><b>Board</b><span class="meta">Space l k</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/matrix.png" width="1280" height="800" alt="Two-by-two priorities matrix"><figcaption><b>Matrix</b><span class="meta">Space l x</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/document.png" width="1280" height="800" alt="The map drawn as a document with headings and paragraphs"><figcaption><b>Document</b><span class="meta">Space l d</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/tree-table.png" width="1280" height="800" alt="Tree table with status, owner and due columns"><figcaption><b>Tree table</b><span class="meta">Space l T</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/bracket.png" width="1280" height="800" alt="Bracket diagram"><figcaption><b>Bracket</b><span class="meta">Space l B</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/radial.png" width="1280" height="800" alt="Radial map with rings around the root"><figcaption><b>Radial</b><span class="meta">Space l R</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/sentence.png" width="1280" height="800" alt="Reed–Kellogg sentence diagram"><figcaption><b>Sentence diagram</b><span class="meta">Space l S</span></figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/links.png" width="1280" height="800" alt="Map with dashed relationship links between branches"><figcaption><b>Relationship links</b><span class="meta">Space L</span></figcaption></figure>
+    </div>
+    <p class="meta" style="margin-top:12px">Also: logic chart (Space l r) and graph (Space l g). Press ? in the app for every key.</p>
+  </div>
+</section>
+
+<section id="keys" class="reveal">
+  <div class="wrap">
+    <div class="sh"><span class="num">03</span><h2>A few keys</h2></div>
+    <div class="body">
+      <div class="side">The map keys are the same on every system. Where the Mac uses Cmd, Windows uses Ctrl.</div>
+      <table>
+        <thead><tr><th>Action</th><th>Key</th><th class="only-mac">Mac</th><th class="only-pc">Windows</th></tr></thead>
+        <tr><td>Move around the map</td><td class="k">h j k l</td><td class="k only-mac">or arrows</td><td class="k only-pc">or arrows</td></tr>
+        <tr><td>Add a child, a sibling</td><td class="k">Tab · Enter</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Rename</td><td class="k">i</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Every command</td><td class="k">:</td><td class="k only-mac">⌘K</td><td class="k only-pc">Ctrl+K</td></tr>
+        <tr><td>Find a node by name</td><td class="k">/</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Note, full window</td><td class="k">e</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Bold, italic, link in a note</td><td class="k"></td><td class="k only-mac">⌘B · ⌘I · ⌘K</td><td class="k only-pc">Ctrl+B · Ctrl+I · Ctrl+K</td></tr>
+        <tr><td>Link to a node, map or file</td><td class="k">Space L</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Follow a link, come back</td><td class="k">g f · Ctrl-O</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Backlinks</td><td class="k">g b</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Change the map type</td><td class="k">Space l</td><td class="k only-mac"></td><td class="k only-pc"></td></tr>
+        <tr><td>Undo, redo</td><td class="k">u · Ctrl-R</td><td class="k only-mac">⌘Z · ⌘⇧Z</td><td class="k only-pc">Ctrl+Z · Ctrl+Y</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="mindctl" class="reveal">
+  <div class="wrap">
+    <div class="sh"><span class="num">04</span><h2>mindctl</h2></div>
+    <div class="body">
+      <div class="side">Every download includes mindctl, the command-line editor. Maps print as a short indented outline instead of JSON, and edits are one command each, which suits scripts and AI assistants.</div>
+<pre><code><span class="c"># outline, one level deep</span>
+mindctl plan.mind -d 1
+<span class="c"># add a node; prints its id</span>
+mindctl plan.mind add root Ship it -f Status=Todo
+<span class="c"># link out to a node in another map, and see what links in</span>
+mindctl plan.mind ref 9e0 ../goals.mind#Q1 goals
+mindctl plan.mind backlinks 9e0</code></pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="meta">mind · <span data-version>0.6</span></span>
+    <span class="meta"><a href="https://github.com/lesliesrussell/mindproject">Source on GitHub</a> · <a href="https://github.com/lesliesrussell/mindproject/releases">Releases</a> · <a href="#top">Back to the top</a></span>
+  </div>
+</footer>
+
+<script>
+{
+  const root = document.documentElement;
+
+  /* theme switch, remembered, with a view transition where supported */
+  const btns = [...document.querySelectorAll('.theme button')];
+  const apply = t => {
+    if (t === 'auto') root.removeAttribute('data-theme'); else root.dataset.theme = t;
+    btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)));
+  };
+  let saved = 'auto';
+  try { saved = localStorage.getItem('mind-theme') || 'auto'; } catch (e) {}
+  apply(saved);
+  btns.forEach(b => b.addEventListener('click', () => {
+    const t = b.dataset.t, run = () => apply(t);
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(run); else run();
+    try { localStorage.setItem('mind-theme', t); } catch (e) {}
+  }));
+
+  /* one focal point: the download for this visitor's system */
+  const ua = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent;
+  const mac = /mac/i.test(ua) && !/iphone|ipad/i.test(navigator.userAgent);
+  root.classList.toggle('is-mac', mac);
+  const get = document.getElementById('get');
+  const winBtn = get.querySelector('[data-os=win]'), macBtn = get.querySelector('[data-os=mac]');
+  if (mac) {
+    macBtn.className = 'btn btn-primary';
+    winBtn.className = 'btn btn-secondary';
+    get.prepend(macBtn);
+  }
+
+  /* version and sizes from the latest release, when GitHub answers */
+  fetch('https://api.github.com/repos/lesliesrussell/mindproject/releases/latest')
+    .then(r => r.ok ? r.json() : null)
+    .then(rel => {
+      if (!rel || !rel.tag_name) return;
+      const v = rel.tag_name.replace(/^v/, '');
+      document.querySelectorAll('[data-version]').forEach(e => e.textContent = 'Version ' + v);
+      document.querySelector('.bar .home span').textContent = v;
+      const mb = n => (n / 1048576).toFixed(1) + ' MB';
+      const sizes = (rel.assets || []).map(a => a.name + ' ' + mb(a.size)).join(' · ');
+      const when = new Date(rel.published_at).toLocaleDateString(undefined, {year: 'numeric', month: 'long', day: 'numeric'});
+      document.querySelector('[data-release]').textContent = 'Version ' + v + ', ' + when + (sizes ? ' · ' + sizes : '');
+    })
+    .catch(() => {});
+
+  /* nav: mark the section in view */
+  const links = [...document.querySelectorAll('.bar nav a[href^="#"]')];
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) links.forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + e.target.id));
+  }), {rootMargin: '-40% 0px -55% 0px'});
+  document.querySelectorAll('main section[id]').forEach(s => io.observe(s));
+}
+</script>
+</body>
+</html>

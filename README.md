@@ -10,6 +10,11 @@ Each map is one JSON file.
 
 ![Mind map](docs/screenshots/normal.png)
 
+**Download:** ready-built copies for Windows (64-bit) and the Mac (Apple Silicon and Intel) are on
+the [download page](https://lesliesrussell.github.io/mindproject/) and under
+[Releases](https://github.com/lesliesrussell/mindproject/releases). Neither is signed, so each
+system asks once before the first start; the page has the steps.
+
 | | |
 |---|---|
 | ![Org chart](docs/screenshots/org-chart.png) | ![Timeline](docs/screenshots/timeline.png) |
@@ -44,6 +49,32 @@ icon), and the menu bar has Quit, New Window and Open Example.
 **Examples** are installed inside the app. Press `Space x` (or File › Open Example…) to open
 one: mind copies it to `~/Documents/mind examples/` first, so you edit your own copy and the
 originals stay as they were. Opening the same example again reopens your copy.
+
+## Install on Windows
+
+Download `mind-windows-x64.zip` from [Releases](https://github.com/lesliesrussell/mindproject/releases/latest),
+unzip it anywhere and run `mind.exe`; keep the `examples` folder next to it. The build is not
+signed, so SmartScreen may stop the first start: More info › Run anyway. Everything that uses
+Cmd on the Mac uses Ctrl on Windows (Ctrl+K palette, Ctrl+S save, Ctrl+B bold in notes); a few
+Ctrl keys keep their vim meaning on the map (`Ctrl-R` redo, `Ctrl-O` jump back), and Ctrl+Y also
+redoes. Settings live in `%APPDATA%\mindproject`. `mindctl.exe` is in the same folder; add the
+folder to your PATH to use it from any terminal. To build it yourself on Windows: stable Rust with
+the MSVC toolchain, then `cargo build --release -p mindproject -p mindctl`.
+
+## Releases and the download page
+
+`.github/workflows/release.yml` builds `mind-windows-x64.zip` on Windows and `mind-mac.dmg`
+(universal, via `scripts/make-dmg.sh --universal --adhoc`) on macOS, and publishes both as a
+GitHub release whenever a version tag is pushed:
+
+```sh
+git tag v0.6.0 && git push origin v0.6.0   # the tag must match the version in Cargo.toml
+```
+
+`.github/workflows/ci.yml` runs the tests on macOS and Windows on every push.
+`.github/workflows/pages.yml` publishes `site/` (the download page, in the house style) with the
+screenshots to GitHub Pages; turn it on once under Settings › Pages › Source: GitHub Actions.
+The page links to `releases/latest/download/…`, so it never needs editing for a new version.
 
 ## Build and run
 
@@ -492,6 +523,7 @@ every command. If the map is open in the app with no unsaved changes, the app re
 | `src/motion.rs` | Camera glide, sliding nodes, graph springs, focus fading and zoom detail (pure, unit-tested) |
 | `src/view.rs` | GPUI rendering, mouse handling, platform input handler, windows |
 | `src/main.rs` | Startup, menu bar, files opened from Finder |
+| `build.rs` | Windows only: the icon and version details in `mind.exe` |
 | `cli/` | `mindctl`, the command-line reader and editor (uses `src/doc.rs`) |
 | `scripts/make-dmg.sh`, `packaging/macos/` | macOS app bundle and disk image (Info.plist registers `.mind` files) |
 | `assets/icon/mind-1024.png` | App icon master; the script renders every size from it |

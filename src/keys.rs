@@ -1006,9 +1006,52 @@ impl TextEdit {
     }
 }
 
+/// On Windows and Linux, Ctrl does what Cmd does on the Mac: a
+/// `ctrl-…` token becomes its `cmd-…` twin, so the keymap (written for
+/// the Mac) needs no second copy. A few Ctrl keys keep their own meaning:
+/// vim's `Ctrl-R` (redo) and `Ctrl-O` (jump back) on the map, and the
+/// word keys and `Ctrl-W` (delete word) in text. `Ctrl-Y` is redo.
+/// `text` is true while a text field has the keyboard.
+pub fn pc_keys(tok: &str, text: bool) -> String {
+    let Some(rest) = tok.strip_prefix("ctrl-") else { return tok.to_string() };
+    if rest == "y" {
+        return "cmd-shift-z".into();
+    }
+    let keep: &[&str] = if text {
+        &["left", "right", "backspace", "delete", "w", "shift-left", "shift-right"]
+    } else {
+        &["r", "o"]
+    };
+    if keep.contains(&rest) || rest.starts_with("alt-") {
+        return tok.to_string();
+    }
+    format!("cmd-{rest}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_is_cmd_on_a_pc() {
+        assert_eq!(pc_keys("ctrl-b", true), "cmd-b");
+        assert_eq!(pc_keys("ctrl-shift-z", true), "cmd-shift-z");
+        assert_eq!(pc_keys("ctrl-y", false), "cmd-shift-z");
+        assert_eq!(pc_keys("ctrl-left", true), "ctrl-left");
+        assert_eq!(pc_keys("ctrl-w", true), "ctrl-w");
+        assert_eq!(pc_keys("ctrl-w", false), "cmd-w");
+        assert_eq!(pc_keys("ctrl-o", false), "ctrl-o");
+        assert_eq!(pc_keys("ctrl-o", true), "cmd-o");
+        assert_eq!(pc_keys("ctrl-r", false), "ctrl-r");
+        assert_eq!(pc_keys("j", false), "j");
+        assert_eq!(pc_keys("shift-enter", true), "shift-enter");
+        // Every Cmd binding on the map is reachable with Ctrl.
+        for (k, _, _) in NORMAL {
+            if let Some(rest) = k.strip_prefix("cmd-") {
+                assert_eq!(pc_keys(&format!("ctrl-{rest}"), false), *k);
+            }
+        }
+    }
 
     #[test]
     fn note_editing_moves_by_line_and_continues_lists() {

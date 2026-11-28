@@ -1,0 +1,32 @@
+mind — keyboard-first mind maps and diagrams
+
+INSTALL
+Unzip this folder anywhere you like, for example into Documents or
+C:\Users\<you>\Apps. Double-click mind.exe to start. Keep the examples
+folder next to mind.exe: the app finds the example maps there.
+To have it in the Start menu, right-click mind.exe and choose "Pin to Start".
+
+FIRST OPEN
+This copy of mind is not signed (it is built without a code-signing
+certificate), so Windows SmartScreen may stop the first start with
+"Windows protected your PC". Click "More info", then "Run anyway".
+You only need to do this once.
+
+KEYS
+Everything that uses Cmd on the Mac uses Ctrl here: Ctrl+K opens the
+command palette, Ctrl+S saves, Ctrl+Z undoes, and in notes Ctrl+B is bold,
+Ctrl+I italic and so on. The vim-style keys are the same everywhere.
+
+FIRST STEPS
+Press ? in the app for every key. Space shows the keys that come next,
+: opens the command palette, / finds a node by name, Space x opens an
+example (mind copies it to Documents\mind examples first, so you can edit
+your copy while the original stays as it was).
+
+COMMAND LINE
+mindctl.exe reads and edits .mind files from a terminal (handy for scripts
+and AI assistants). To run it as "mindctl" from anywhere, add this folder to
+your PATH: Start > "Edit environment variables for your account" > Path >
+Edit > New, paste the folder's path, OK. Then open a new terminal and try:
+
+  mindctl --help

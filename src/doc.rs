@@ -227,13 +227,18 @@ impl Ref {
     }
 }
 
+/// The user's home folder: `HOME`, or `USERPROFILE` on Windows.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
 /// A path as written in a ref, resolved: `~/` is home, relative paths are
 /// relative to the folder of the map at `map`.
 pub fn resolve_ref_path(map: Option<&Path>, p: &str) -> PathBuf {
     let p = p.trim();
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        if let Some(home) = home_dir() {
+            return home.join(rest);
         }
     }
     let pb = PathBuf::from(p);
@@ -993,19 +998,23 @@ mod tests {
         assert!(!d.toggle_ref(r, Ref { to: "spec.pdf".into(), label: "x".into() }), "same target removes");
         assert_eq!(d.get(r).refs.len(), 2);
 
-        let map = Path::new("/maps/work/a.mind");
+        // An absolute root on either system (Windows paths need a drive).
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let at = |p: &str| PathBuf::from(format!("{root}{p}"));
+        let map_buf = at("/maps/work/a.mind");
+        let map = map_buf.as_path();
         let refs = &e.get(e.root).refs;
-        assert_eq!(refs[0].target(Some(map)), RefTarget::Map(PathBuf::from("/maps/other/b.mind"), Some("n1".into())));
-        assert_eq!(refs[1].target(Some(map)), RefTarget::File(PathBuf::from("/maps/work/spec.pdf")));
+        assert_eq!(refs[0].target(Some(map)), RefTarget::Map(at("/maps/other/b.mind"), Some("n1".into())));
+        assert_eq!(refs[1].target(Some(map)), RefTarget::File(at("/maps/work/spec.pdf")));
         assert_eq!(refs[2].target(Some(map)), RefTarget::Url("https://example.com/x".into()));
-        assert_eq!(Ref { to: "b.mind".into(), label: String::new() }.target(Some(map)), RefTarget::Map(PathBuf::from("/maps/work/b.mind"), None));
+        assert_eq!(Ref { to: "b.mind".into(), label: String::new() }.target(Some(map)), RefTarget::Map(at("/maps/work/b.mind"), None));
         // A # in an ordinary file name is part of the name.
-        assert_eq!(Ref { to: "notes#1.txt".into(), label: String::new() }.target(Some(map)), RefTarget::File(PathBuf::from("/maps/work/notes#1.txt")));
+        assert_eq!(Ref { to: "notes#1.txt".into(), label: String::new() }.target(Some(map)), RefTarget::File(at("/maps/work/notes#1.txt")));
 
-        assert_eq!(ref_path(Some(map), Path::new("/maps/work/b.mind")), "b.mind");
-        assert_eq!(ref_path(Some(map), Path::new("/maps/other/x/c.mind")), "../other/x/c.mind");
-        assert_eq!(ref_path(Some(map), Path::new("/elsewhere/c.mind")), "/elsewhere/c.mind");
-        assert_eq!(ref_path(None, Path::new("/maps/b.mind")), "/maps/b.mind");
+        assert_eq!(ref_path(Some(map), &at("/maps/work/b.mind")), "b.mind");
+        assert_eq!(ref_path(Some(map), &at("/maps/other/x/c.mind")), "../other/x/c.mind");
+        assert_eq!(ref_path(Some(map), &at("/elsewhere/c.mind")), format!("{root}/elsewhere/c.mind"));
+        assert_eq!(ref_path(None, &at("/maps/b.mind")), format!("{root}/maps/b.mind"));
         assert!(is_url("https://x.io") && is_url("mailto:a@b.c") && !is_url("notes.md") && !is_url("://x"));
     }
 

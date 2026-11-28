@@ -2,6 +2,9 @@
 //!
 //! Usage: `mind [path/to/map.mind ...]`
 
+// A Windows release build is a GUI app: no console window behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod ai;
 mod app;
 mod doc;
@@ -24,10 +27,14 @@ use std::time::Duration;
 
 actions!(mind, [Quit, NewWindow, OpenExample]);
 
-/// `file:///Users/me/My%20Map.mind` → `/Users/me/My Map.mind`
+/// `file:///Users/me/My%20Map.mind` → `/Users/me/My Map.mind`;
+/// `file:///C:/Users/me/a.mind` → `C:/Users/me/a.mind`.
 fn path_from_url(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    // A Windows drive: the slash before `C:` is part of the URL, not the path.
+    let b = rest.as_bytes();
+    let rest = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' { &rest[1..] } else { rest };
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -164,5 +171,6 @@ mod tests {
         assert_eq!(path_from_url("file://localhost/tmp/a.mind"), Some(PathBuf::from("/tmp/a.mind")));
         assert_eq!(path_from_url("file:///tmp/caf%C3%A9.mind"), Some(PathBuf::from("/tmp/café.mind")));
         assert_eq!(path_from_url("https://example.com"), None);
+        assert_eq!(path_from_url("file:///C:/Users/me/My%20Map.mind"), Some(PathBuf::from("C:/Users/me/My Map.mind")));
     }
 }

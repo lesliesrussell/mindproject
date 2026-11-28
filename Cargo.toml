@@ -23,6 +23,10 @@ resvg = { version = "0.45", default-features = false, features = ["text"] }
 usvg = { version = "0.45", default-features = false, features = ["text"] }
 svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
 
+# Windows only: build.rs embeds the icon in mind.exe (a no-op elsewhere).
+[build-dependencies]
+winresource = "0.1"
+
 # Real glyph widths for the style sample renders (an ignored test in src/export.rs).
 [dev-dependencies]
 ttf-parser = "0.25"

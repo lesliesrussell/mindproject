@@ -428,8 +428,16 @@ pub fn find_claude(setting: Option<&str>) -> Option<std::path::PathBuf> {
     if let Some(p) = setting.filter(|p| !p.trim().is_empty()) {
         return Some(crate::app::expand_path(p));
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let mut places: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("claude")).collect()).unwrap_or_default();
+    let home = crate::doc::home_dir().unwrap_or_default();
+    // Windows: the native installer makes claude.exe; npm makes claude.cmd.
+    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+    let mut places: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).flat_map(|d| names.iter().map(move |n| d.join(n))).collect()).unwrap_or_default();
+    if cfg!(windows) {
+        places.push(home.join(".local/bin/claude.exe"));
+        if let Some(a) = std::env::var_os("APPDATA") {
+            places.push(std::path::PathBuf::from(a).join("npm/claude.cmd"));
+        }
+    }
     places.extend([
         home.join(".local/bin/claude"),
         home.join(".claude/local/claude"),

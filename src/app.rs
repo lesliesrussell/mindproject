@@ -303,9 +303,9 @@ const UNDO_LIMIT: usize = 300;
 
 pub fn expand_path(s: &str) -> PathBuf {
     let s = s.trim();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        if let Some(home) = doc::home_dir() {
+            return home.join(rest);
         }
     }
     let p = PathBuf::from(s);
@@ -318,24 +318,25 @@ pub fn expand_path(s: &str) -> PathBuf {
 }
 
 pub fn display_path(p: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME") {
-        if let Ok(rest) = p.strip_prefix(PathBuf::from(home)) {
-            return format!("~/{}", rest.display());
+    if let Some(home) = doc::home_dir() {
+        if let Ok(rest) = p.strip_prefix(home) {
+            return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
         }
     }
     p.display().to_string()
 }
 
 /// Where the bundled example maps are: next to the binary inside a macOS
-/// app bundle (Contents/Resources/examples), in a Unix-style install
-/// (share/mind/examples), or in the source tree when run with cargo.
+/// app bundle (Contents/Resources/examples), beside it (the Windows zip),
+/// in a Unix-style install (share/mind/examples), or in the source tree
+/// when run with cargo.
 pub fn examples_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MIND_EXAMPLES_DIR") {
         return Some(PathBuf::from(d));
     }
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent()?;
-    [bin.join("../Resources/examples"), bin.join("../share/mind/examples"), bin.join("../../examples")]
+    [bin.join("../Resources/examples"), bin.join("examples"), bin.join("../share/mind/examples"), bin.join("../../examples")]
         .into_iter()
         .find(|p| p.is_dir())
         .and_then(|p| p.canonicalize().ok())
@@ -343,7 +344,7 @@ pub fn examples_dir() -> Option<PathBuf> {
 
 /// Where opened examples are copied so they can be edited and autosaved.
 pub fn example_copies_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = doc::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let docs = home.join("Documents");
     if docs.is_dir() {
         docs.join("mind examples")
@@ -492,7 +493,12 @@ pub fn default_config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MIND_CONFIG_DIR") {
         return Some(PathBuf::from(d));
     }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if cfg!(windows) {
+        if let Some(d) = std::env::var_os("APPDATA") {
+            return Some(PathBuf::from(d).join("mindproject"));
+        }
+    }
+    let home = doc::home_dir()?;
     if cfg!(target_os = "macos") {
         Some(home.join("Library/Application Support/mindproject"))
     } else if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
