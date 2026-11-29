@@ -622,6 +622,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // the stand-in is a shell script; Windows can't exec it
     fn claude_code_round_trip_with_a_stand_in() {
         // A fake `claude` that checks its arguments and environment, then replies.
         let dir = std::env::temp_dir().join(format!("mind-ai-test-{}", std::process::id()));
