@@ -279,8 +279,10 @@ pub fn ref_path(map: Option<&Path>, target: &Path) -> String {
     let a: Vec<Component> = dir.components().collect();
     let b: Vec<Component> = target.components().collect();
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    // The root is `/` here, but `C:` and `\` on Windows: count it, don't assume it.
+    let roots = a.iter().take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir)).count();
     // Only the root in common: an absolute path reads better than ../../..
-    if common <= 1 {
+    if common <= roots {
         return target.to_string_lossy().replace('\\', "/");
     }
     let mut parts: Vec<String> = vec!["..".into(); a.len() - common];

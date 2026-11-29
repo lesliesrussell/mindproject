@@ -719,11 +719,16 @@ fn split_fields(body: &str) -> (String, BTreeMap<String, String>) {
 
 /// Shell-like word splitting for batch lines: spaces separate words, "double"
 /// and 'single' quotes group them, backslash escapes (\n is a newline inside "").
+/// Split a batch line into words, shell style: spaces separate words,
+/// '…' and "…" quote them. A backslash escapes only what needs it (a
+/// space, a quote or another backslash; in "…" also \n for a new line)
+/// and is kept otherwise, so Windows paths such as C:\Users\me pass
+/// through unchanged.
 fn split_words(line: &str) -> Result<Vec<String>> {
     let mut out = vec![];
     let mut cur = String::new();
     let mut in_word = false;
-    let mut chars = line.chars();
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '"' | '\'' => {
@@ -731,9 +736,16 @@ fn split_words(line: &str) -> Result<Vec<String>> {
                 loop {
                     match chars.next() {
                         Some(x) if x == c => break,
-                        Some('\\') if c == '"' => match chars.next() {
-                            Some('n') => cur.push('\n'),
-                            Some(x) => cur.push(x),
+                        Some('\\') if c == '"' => match chars.peek().copied() {
+                            Some('n') => {
+                                chars.next();
+                                cur.push('\n');
+                            }
+                            Some(x @ ('"' | '\\')) => {
+                                chars.next();
+                                cur.push(x);
+                            }
+                            Some(_) => cur.push('\\'),
                             None => bail!("unclosed quote"),
                         },
                         Some(x) => cur.push(x),
@@ -743,8 +755,12 @@ fn split_words(line: &str) -> Result<Vec<String>> {
             }
             '\\' => {
                 in_word = true;
-                if let Some(n) = chars.next() {
-                    cur.push(n);
+                match chars.peek().copied() {
+                    Some(n) if n.is_whitespace() || matches!(n, '"' | '\'' | '\\') => {
+                        chars.next();
+                        cur.push(n);
+                    }
+                    _ => cur.push('\\'),
                 }
             }
             c if c.is_whitespace() => {
@@ -837,6 +853,10 @@ mod cli_tests {
     fn words() {
         assert_eq!(split_words(r#"add root "two words" -f 'a=b c' x\ y"#).unwrap(), vec!["add", "root", "two words", "-f", "a=b c", "x y"]);
         assert!(split_words("\"open").is_err());
+        // Windows paths keep their backslashes; only escapes that mean something are taken.
+        assert_eq!(split_words(r"ref A C:\Users\me\b.mind#x").unwrap(), vec!["ref", "A", r"C:\Users\me\b.mind#x"]);
+        assert_eq!(split_words(r#"x "C:\a b\c.txt" 'C:\d\e'"#).unwrap(), vec!["x", r"C:\a b\c.txt", r"C:\d\e"]);
+        assert_eq!(split_words(r#"a\\b "q\"t" "l1\nl2" "\\""#).unwrap(), vec![r"a\b", r#"q"t"#, "l1\nl2", r"\"]);
     }
 
     #[test]

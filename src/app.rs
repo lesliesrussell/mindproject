@@ -405,7 +405,8 @@ fn row_text(doc: &Doc, r: &Row) -> Option<String> {
 /// with the typed name (any case), folders first and ending in "/", hidden
 /// ones only when the name starts with ".". Keeps a leading ~ as typed.
 pub fn path_completions(typed: &str) -> Vec<String> {
-    let (dir_part, name) = match typed.rfind('/') {
+    // Windows paths may use either separator.
+    let (dir_part, name) = match typed.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')) {
         Some(i) => (&typed[..=i], &typed[i + 1..]),
         None => ("", typed),
     };
