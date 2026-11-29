@@ -227,7 +227,8 @@ How mind reaches Claude (`:claude` shows it, saved in settings):
   and in the usual install places; `:claude path /path/to/claude` sets it.
 - `:claude api` calls the Claude API with `curl`, using a key from the macOS Keychain. Add the
   key once in Terminal (it prompts for it, so it never lands in your shell history):
-  `security add-generic-password -s mind -a anthropic-api-key -w`
+  `security add-generic-password -s mind -a anthropic-api-key -w`. On Windows, set the
+  `MIND_ANTHROPIC_API_KEY` environment variable to the key instead.
 - `:claude model NAME` picks the model (`sonnet`, `opus`, a full model id); `:claude model
   default` goes back to the default.
 

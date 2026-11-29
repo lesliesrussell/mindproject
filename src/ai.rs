@@ -11,7 +11,8 @@
 //!   with. ANTHROPIC_API_KEY is removed from its environment so it never
 //!   switches to API billing behind your back.
 //! - The Claude API through `curl`, with the key read from the macOS Keychain
-//!   (`security find-generic-password -s mind -a anthropic-api-key -w`).
+//!   (`security find-generic-password -s mind -a anthropic-api-key -w`), or
+//!   elsewhere from the MIND_ANTHROPIC_API_KEY environment variable.
 
 use crate::doc::{Doc, NodeId};
 use std::collections::HashMap;
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 pub enum Via {
     /// Claude Code, on your Claude plan.
     Code,
-    /// The Claude API, with a key from the Keychain.
+    /// The Claude API, with a key from the Keychain (MIND_ANTHROPIC_API_KEY off the Mac).
     Api,
 }
 
@@ -455,21 +456,30 @@ pub fn ask(settings: &Settings, system: &str, user: String, question: &str) -> R
         Via::Code => {
             let exe = find_claude(settings.claude_path.as_deref())
                 .ok_or("Claude Code isn't installed or can't be found. Install it, or set its path with :claude path /path/to/claude")?;
+            // An empty folder, so no project's CLAUDE.md, hooks or MCP servers load.
+            let dir = std::env::temp_dir().join("mind-claude");
+            let _ = std::fs::create_dir_all(&dir);
+            // The system prompt goes in a file: it has newlines, and Windows won't
+            // pass those as arguments to claude.cmd (the npm install).
+            let prompt = dir.join(format!("system-{}.txt", std::process::id()));
+            std::fs::write(&prompt, system).map_err(|e| format!("could not write the system prompt: {e}"))?;
             let mut c = Command::new(exe);
-            c.args(["-p", "--output-format", "json", "--no-session-persistence", "--tools", "", "--system-prompt", system]);
+            c.args(["-p", "--output-format", "json", "--no-session-persistence", "--tools", "", "--system-prompt-file"]);
+            c.arg(&prompt);
             if let Some(m) = &settings.model {
                 c.args(["--model", m]);
             }
             // Use the logged-in Claude plan, never an API key from the environment.
             c.env_remove("ANTHROPIC_API_KEY");
-            // An empty folder, so no project's CLAUDE.md, hooks or MCP servers load.
-            let dir = std::env::temp_dir().join("mind-claude");
-            let _ = std::fs::create_dir_all(&dir);
             c.current_dir(dir);
             (c, user)
         }
         Via::Api => {
-            let key = api_key().ok_or("No Claude API key in the Keychain. Add one in Terminal: security add-generic-password -s mind -a anthropic-api-key -w")?;
+            let key = api_key().ok_or(if cfg!(target_os = "macos") {
+                "No Claude API key in the Keychain. Add one in Terminal: security add-generic-password -s mind -a anthropic-api-key -w"
+            } else {
+                "No Claude API key. Set the MIND_ANTHROPIC_API_KEY environment variable to your key."
+            })?;
             let body = serde_json::json!({
                 "model": settings.model.clone().unwrap_or_else(|| API_DEFAULT_MODEL.to_string()),
                 "max_tokens": 2048,
@@ -526,6 +536,9 @@ pub fn ask(settings: &Settings, system: &str, user: String, question: &str) -> R
 }
 
 fn api_key() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return std::env::var("MIND_ANTHROPIC_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    }
     let out = Command::new("security").args(["find-generic-password", "-s", "mind", "-a", "anthropic-api-key", "-w"]).output().ok()?;
     let k = String::from_utf8(out.stdout).ok()?.trim().to_string();
     (out.status.success() && !k.is_empty()).then_some(k)
@@ -632,7 +645,7 @@ mod tests {
             &fake,
             "#!/bin/sh\n\
              [ -n \"$ANTHROPIC_API_KEY\" ] && { echo '{\"is_error\":true,\"result\":\"api key leaked\"}'; exit 1; }\n\
-             case \"$*\" in *'-p --output-format json --no-session-persistence --tools  --system-prompt'*) ;; *) echo \"{\\\"is_error\\\":true,\\\"result\\\":\\\"bad args: $*\\\"}\"; exit 1;; esac\n\
+             case \"$*\" in *'-p --output-format json --no-session-persistence --tools  --system-prompt-file '*) ;; *) echo \"{\\\"is_error\\\":true,\\\"result\\\":\\\"bad args: $*\\\"}\"; exit 1;; esac\n\
              input=$(cat)\n\
              case \"$input\" in *'Request: more please'*) printf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"say ok\\nadd root \\\"From Claude\\\"\"}';; *) echo '{\"is_error\":true,\"result\":\"no request\"}';; esac\n",
         )

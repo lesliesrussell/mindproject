@@ -1731,7 +1731,7 @@ impl App {
         save_settings(self.config_dir.as_deref());
         let via = match s.via {
             crate::ai::Via::Code => "Claude Code (your Claude plan)",
-            crate::ai::Via::Api => "the Claude API (key from the Keychain)",
+            crate::ai::Via::Api => if cfg!(target_os = "macos") { "the Claude API (key from the Keychain)" } else { "the Claude API (key from MIND_ANTHROPIC_API_KEY)" },
         };
         let model = s.model.clone().unwrap_or_else(|| "default model".into());
         self.info(format!("Claude via {via}, {model}"));
